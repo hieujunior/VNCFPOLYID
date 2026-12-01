@@ -74,6 +74,40 @@ function clearAuthAndCache() {
   localStorage.removeItem('fpoly_cache_messages');
 }
 
+function ThumbImage({
+  src,
+  alt,
+  failed,
+  onFail,
+  onClick
+}: {
+  src?: string;
+  alt: string;
+  failed: boolean;
+  onFail: (url: string) => void;
+  onClick: () => void;
+}) {
+  const [loaded, setLoaded] = useState(false);
+
+  return (
+    <div className="thumb-fallback" aria-label={alt}>
+      <User size={20} />
+      {src && !failed && (
+        <img
+          src={src}
+          alt={alt}
+          className="thumb-overlay-img"
+          loading="lazy"
+          style={{ opacity: loaded ? 1 : 0 }}
+          onLoad={() => setLoaded(true)}
+          onError={() => onFail(src)}
+          onClick={loaded ? onClick : undefined}
+        />
+      )}
+    </div>
+  );
+}
+
 export function App() {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem('fpoly_token'));
   const [user, setUser] = useState<UserProfile | null>(() =>
@@ -949,29 +983,23 @@ export function App() {
                     history.slice(0, 4).map((item) => (
                       <div className="list-item" key={item.id}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          {item.imageUrl &&
-                            (failedImgs[item.imageUrl] ? (
-                              <div className="thumb-fallback" aria-hidden="true">
-                                <Camera size={20} />
-                              </div>
-                            ) : (
-                              <img
-                                src={item.imageUrl}
-                                alt={item.shift}
-                                className="thumb-img"
-                                loading="lazy"
-                                onClick={() =>
-                                  setLightbox({
-                                    src: item.imageUrl!,
-                                    title: item.shift,
-                                    subtitle: `${item.locationName} • ${new Date(
-                                      item.timeIn || item.timestamp
-                                    ).toLocaleString('vi-VN')}`
-                                  })
-                                }
-                                onError={() => markImgFailed(item.imageUrl!)}
-                              />
-                            ))}
+                          {item.imageUrl && (
+                            <ThumbImage
+                              src={item.imageUrl}
+                              alt={item.shift}
+                              failed={Boolean(failedImgs[item.imageUrl])}
+                              onFail={markImgFailed}
+                              onClick={() =>
+                                setLightbox({
+                                  src: item.imageUrl!,
+                                  title: item.shift,
+                                  subtitle: `${item.locationName} • ${new Date(
+                                    item.timeIn || item.timestamp
+                                  ).toLocaleString('vi-VN')}`
+                                })
+                              }
+                            />
+                          )}
                           <div>
                             <div style={{ fontWeight: 600, fontSize: 14 }}>{item.shift}</div>
                             <div className="muted">{item.locationName}</div>
@@ -1125,29 +1153,23 @@ export function App() {
                   filteredHistory.map((item) => (
                     <div className="list-item" key={item.id}>
                       <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-                        {item.imageUrl &&
-                          (failedImgs[item.imageUrl] ? (
-                            <div className="thumb-fallback" aria-hidden="true">
-                              <Camera size={20} />
-                            </div>
-                          ) : (
-                            <img
-                              src={item.imageUrl}
-                              alt={item.shift}
-                              className="thumb-img"
-                              loading="lazy"
-                              onClick={() =>
-                                setLightbox({
-                                  src: item.imageUrl!,
-                                  title: item.shift,
-                                  subtitle: `${item.locationName} • Vào: ${new Date(
-                                    item.timeIn || item.timestamp
-                                  ).toLocaleString('vi-VN')}`
-                                })
-                              }
-                              onError={() => markImgFailed(item.imageUrl!)}
-                            />
-                          ))}
+                        {item.imageUrl && (
+                          <ThumbImage
+                            src={item.imageUrl}
+                            alt={item.shift}
+                            failed={Boolean(failedImgs[item.imageUrl])}
+                            onFail={markImgFailed}
+                            onClick={() =>
+                              setLightbox({
+                                src: item.imageUrl!,
+                                title: item.shift,
+                                subtitle: `${item.locationName} • Vào: ${new Date(
+                                  item.timeIn || item.timestamp
+                                ).toLocaleString('vi-VN')}`
+                              })
+                            }
+                          />
+                        )}
                         <div>
                           <div style={{ fontWeight: 600, fontSize: 14 }}>{item.shift}</div>
                           <div className="muted">{item.locationName}</div>
@@ -1260,29 +1282,22 @@ export function App() {
                           {showGrp && <div className="group-label">{grp}</div>}
                           <div className="list-item">
                             <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-                              {m.imageUrl &&
-                                (failedImgs[m.imageUrl] ? (
-                                  <div className="thumb-fallback" aria-hidden="true">
-                                    <User size={20} />
-                                  </div>
-                                ) : (
-                                  <img
-                                    src={m.imageUrl}
-                                    alt={m.title}
-                                    className="thumb-img"
-                                    loading="lazy"
-                                    onClick={() =>
-                                      setLightbox({
-                                        src: m.imageUrl!,
-                                        title: m.title,
-                                        subtitle: `${m.body} • ${new Date(
-                                          m.createdAt
-                                        ).toLocaleString('vi-VN')}`
-                                      })
-                                    }
-                                    onError={() => markImgFailed(m.imageUrl!)}
-                                  />
-                                ))}
+                              <ThumbImage
+                                src={m.imageUrl}
+                                alt={m.title}
+                                failed={Boolean(m.imageUrl && failedImgs[m.imageUrl])}
+                                onFail={markImgFailed}
+                                onClick={() =>
+                                  m.imageUrl &&
+                                  setLightbox({
+                                    src: m.imageUrl,
+                                    title: m.title,
+                                    subtitle: `${m.body} • ${new Date(
+                                      m.createdAt
+                                    ).toLocaleString('vi-VN')}`
+                                  })
+                                }
+                              />
                               <div>
                                 <div style={{ fontWeight: 600, fontSize: 14 }}>{m.title}</div>
                                 <div className="muted">{m.body}</div>

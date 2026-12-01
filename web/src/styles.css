@@ -403,6 +403,8 @@ select {
 }
 
 .thumb-fallback {
+  position: relative;
+  overflow: hidden;
   width: 48px;
   height: 48px;
   border-radius: 10px;
@@ -413,6 +415,20 @@ select {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.thumb-overlay-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  cursor: pointer;
+  transition: opacity 0.18s ease, transform 0.15s ease;
+}
+
+.thumb-overlay-img:hover {
+  transform: scale(1.05);
 }
 
 .group-label {
