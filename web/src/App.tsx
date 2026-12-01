@@ -5,6 +5,7 @@ import {
   Camera,
   CheckCircle2,
   ClipboardList,
+  Download,
   Home,
   LogOut,
   MapPin,
@@ -130,6 +131,10 @@ export function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [historyQuery, setHistoryQuery] = useState('');
   const [msgQuery, setMsgQuery] = useState('');
+  const [visibleMsgCount, setVisibleMsgCount] = useState(10);
+  const [failedImgs, setFailedImgs] = useState<Record<string, boolean>>({});
+  const [savingPhoto, setSavingPhoto] = useState(false);
+  const touchStartYRef = useRef<number | null>(null);
   const [lightbox, setLightbox] = useState<{ src: string; title: string; subtitle?: string } | null>(
     null
   );
@@ -141,6 +146,62 @@ export function App() {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
   }, []);
+
+  const markImgFailed = useCallback((url: string) => {
+    setFailedImgs((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
+  }, []);
+
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightbox(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightbox]);
+
+  async function handleSaveLightboxImage() {
+    if (!lightbox || savingPhoto) return;
+    setSavingPhoto(true);
+    try {
+      const resp = await fetch(lightbox.src);
+      if (!resp.ok) throw new Error('fetch failed');
+      const blob = await resp.blob();
+      const ext = blob.type.includes('png') ? 'png' : 'jpg';
+      const safeTitle = lightbox.title.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 32) || 'biface';
+      const fileName = `vncfpolyid_${safeTitle}_${Date.now()}.${ext}`;
+      const file = new File([blob], fileName, { type: blob.type || 'image/jpeg' });
+
+      const isTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+      if (isTouch && navigator.canShare && navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({
+            files: [file],
+            title: lightbox.title,
+            text: lightbox.subtitle || ''
+          });
+          showToast('Đã mở tuỳ chọn lưu ảnh');
+          return;
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') return;
+        }
+      }
+
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+      showToast('Đã tải ảnh về máy');
+    } catch {
+      showToast('Không thể tải ảnh này');
+    } finally {
+      setSavingPhoto(false);
+    }
+  }
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -841,6 +902,33 @@ export function App() {
                   </div>
                 )}
 
+                <div className="stats-grid" style={{ gridColumn: '1 / -1' }}>
+                  <div className="stat-box">
+                    <div className="stat-val">{history.length}</div>
+                    <div className="stat-label">Điểm danh (30 ngày)</div>
+                  </div>
+                  <div className="stat-box">
+                    <div className="stat-val">
+                      {history[0]
+                        ? new Date(history[0].timeIn || history[0].timestamp).toLocaleTimeString(
+                            'vi-VN',
+                            { hour: '2-digit', minute: '2-digit' }
+                          )
+                        : '--:--'}
+                    </div>
+                    <div className="stat-label">Check-in gần nhất</div>
+                  </div>
+                  <div className="stat-box">
+                    <div
+                      className="stat-val"
+                      style={{ color: isSubscribed ? 'var(--ok)' : 'var(--warn)' }}
+                    >
+                      {isSubscribed ? 'Đang bật' : 'Chưa bật'}
+                    </div>
+                    <div className="stat-label">Thông báo Web Push</div>
+                  </div>
+                </div>
+
                 <div className="card" style={{ gridColumn: '1 / -1' }}>
                   <div className="card-title">
                     <span>Điểm danh gần nhất</span>
@@ -861,26 +949,29 @@ export function App() {
                     history.slice(0, 4).map((item) => (
                       <div className="list-item" key={item.id}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          {item.imageUrl && (
-                            <img
-                              src={item.imageUrl}
-                              alt={item.shift}
-                              className="thumb-img"
-                              loading="lazy"
-                              onClick={() =>
-                                setLightbox({
-                                  src: item.imageUrl!,
-                                  title: item.shift,
-                                  subtitle: `${item.locationName} • ${new Date(
-                                    item.timeIn || item.timestamp
-                                  ).toLocaleString('vi-VN')}`
-                                })
-                              }
-                              onError={(e) => {
-                                e.currentTarget.style.display = 'none';
-                              }}
-                            />
-                          )}
+                          {item.imageUrl &&
+                            (failedImgs[item.imageUrl] ? (
+                              <div className="thumb-fallback" aria-hidden="true">
+                                <Camera size={20} />
+                              </div>
+                            ) : (
+                              <img
+                                src={item.imageUrl}
+                                alt={item.shift}
+                                className="thumb-img"
+                                loading="lazy"
+                                onClick={() =>
+                                  setLightbox({
+                                    src: item.imageUrl!,
+                                    title: item.shift,
+                                    subtitle: `${item.locationName} • ${new Date(
+                                      item.timeIn || item.timestamp
+                                    ).toLocaleString('vi-VN')}`
+                                  })
+                                }
+                                onError={() => markImgFailed(item.imageUrl!)}
+                              />
+                            ))}
                           <div>
                             <div style={{ fontWeight: 600, fontSize: 14 }}>{item.shift}</div>
                             <div className="muted">{item.locationName}</div>
@@ -1034,26 +1125,29 @@ export function App() {
                   filteredHistory.map((item) => (
                     <div className="list-item" key={item.id}>
                       <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-                        {item.imageUrl && (
-                          <img
-                            src={item.imageUrl}
-                            alt={item.shift}
-                            className="thumb-img"
-                            loading="lazy"
-                            onClick={() =>
-                              setLightbox({
-                                src: item.imageUrl!,
-                                title: item.shift,
-                                subtitle: `${item.locationName} • Vào: ${new Date(
-                                  item.timeIn || item.timestamp
-                                ).toLocaleString('vi-VN')}`
-                              })
-                            }
-                            onError={(e) => {
-                              e.currentTarget.style.display = 'none';
-                            }}
-                          />
-                        )}
+                        {item.imageUrl &&
+                          (failedImgs[item.imageUrl] ? (
+                            <div className="thumb-fallback" aria-hidden="true">
+                              <Camera size={20} />
+                            </div>
+                          ) : (
+                            <img
+                              src={item.imageUrl}
+                              alt={item.shift}
+                              className="thumb-img"
+                              loading="lazy"
+                              onClick={() =>
+                                setLightbox({
+                                  src: item.imageUrl!,
+                                  title: item.shift,
+                                  subtitle: `${item.locationName} • Vào: ${new Date(
+                                    item.timeIn || item.timestamp
+                                  ).toLocaleString('vi-VN')}`
+                                })
+                              }
+                              onError={() => markImgFailed(item.imageUrl!)}
+                            />
+                          ))}
                         <div>
                           <div style={{ fontWeight: 600, fontSize: 14 }}>{item.shift}</div>
                           <div className="muted">{item.locationName}</div>
@@ -1141,39 +1235,79 @@ export function App() {
                 <div className="muted">
                   {msgQuery ? 'Không tìm thấy thông báo phù hợp.' : 'Chưa có thông báo nào.'}
                 </div>
-              ) : (
-                filteredMessages.map((m) => (
-                  <div className="list-item" key={m.id}>
-                    <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-                      {m.imageUrl && (
-                        <img
-                          src={m.imageUrl}
-                          alt={m.title}
-                          className="thumb-img"
-                          loading="lazy"
-                          onClick={() =>
-                            setLightbox({
-                              src: m.imageUrl!,
-                              title: m.title,
-                              subtitle: `${m.body} • ${new Date(m.createdAt).toLocaleString('vi-VN')}`
-                            })
-                          }
-                          onError={(e) => {
-                            e.currentTarget.style.display = 'none';
-                          }}
-                        />
-                      )}
-                      <div>
-                        <div style={{ fontWeight: 600, fontSize: 14 }}>{m.title}</div>
-                        <div className="muted">{m.body}</div>
-                        <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
-                          {m.sender} • {new Date(m.createdAt).toLocaleString('vi-VN')}
+              ) : (() => {
+                const displayMsgs = msgQuery.trim()
+                  ? filteredMessages
+                  : filteredMessages.slice(0, visibleMsgCount);
+                const now = new Date();
+                const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+                const startOfWeek = startOfToday - 6 * 24 * 60 * 60 * 1000;
+                const getGroupLabel = (iso: string) => {
+                  const t = new Date(iso).getTime();
+                  if (t >= startOfToday) return 'Hôm nay';
+                  if (t >= startOfWeek) return 'Tuần này';
+                  return 'Trước đó';
+                };
+                let lastGroup = '';
+                return (
+                  <>
+                    {displayMsgs.map((m) => {
+                      const grp = getGroupLabel(m.createdAt);
+                      const showGrp = grp !== lastGroup;
+                      lastGroup = grp;
+                      return (
+                        <div key={m.id}>
+                          {showGrp && <div className="group-label">{grp}</div>}
+                          <div className="list-item">
+                            <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                              {m.imageUrl &&
+                                (failedImgs[m.imageUrl] ? (
+                                  <div className="thumb-fallback" aria-hidden="true">
+                                    <Bell size={20} />
+                                  </div>
+                                ) : (
+                                  <img
+                                    src={m.imageUrl}
+                                    alt={m.title}
+                                    className="thumb-img"
+                                    loading="lazy"
+                                    onClick={() =>
+                                      setLightbox({
+                                        src: m.imageUrl!,
+                                        title: m.title,
+                                        subtitle: `${m.body} • ${new Date(
+                                          m.createdAt
+                                        ).toLocaleString('vi-VN')}`
+                                      })
+                                    }
+                                    onError={() => markImgFailed(m.imageUrl!)}
+                                  />
+                                ))}
+                              <div>
+                                <div style={{ fontWeight: 600, fontSize: 14 }}>{m.title}</div>
+                                <div className="muted">{m.body}</div>
+                                <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
+                                  {m.sender} • {new Date(m.createdAt).toLocaleString('vi-VN')}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    </div>
-                  </div>
-                ))
-              )}
+                      );
+                    })}
+                    {!msgQuery.trim() && visibleMsgCount < filteredMessages.length && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-full"
+                        style={{ marginTop: 12 }}
+                        onClick={() => setVisibleMsgCount((c) => c + 10)}
+                      >
+                        Xem thêm ({filteredMessages.length - visibleMsgCount} thông báo cũ hơn)
+                      </button>
+                    )}
+                  </>
+                );
+              })()}
             </div>
           )}
 
@@ -1332,7 +1466,21 @@ export function App() {
       {/* Lightbox Modal */}
       {lightbox && (
         <div className="lightbox-backdrop" onClick={() => setLightbox(null)}>
-          <div className="lightbox-content" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="lightbox-content"
+            onClick={(e) => e.stopPropagation()}
+            onTouchStart={(e) => {
+              touchStartYRef.current = e.touches[0]?.clientY ?? null;
+            }}
+            onTouchEnd={(e) => {
+              const startY = touchStartYRef.current;
+              const endY = e.changedTouches[0]?.clientY ?? null;
+              touchStartYRef.current = null;
+              if (startY !== null && endY !== null && endY - startY > 65) {
+                setLightbox(null);
+              }
+            }}
+          >
             <button
               type="button"
               className="icon-btn"
@@ -1344,10 +1492,22 @@ export function App() {
             </button>
             <img src={lightbox.src} alt={lightbox.title} />
             <div className="lightbox-footer">
-              <div style={{ fontWeight: 600, fontSize: 14 }}>{lightbox.title}</div>
-              {lightbox.subtitle && (
-                <div style={{ fontSize: 12, opacity: 0.8, marginTop: 2 }}>{lightbox.subtitle}</div>
-              )}
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 600, fontSize: 14 }}>{lightbox.title}</div>
+                {lightbox.subtitle && (
+                  <div style={{ fontSize: 12, opacity: 0.8, marginTop: 2 }}>{lightbox.subtitle}</div>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ padding: '8px 12px', fontSize: 13, flexShrink: 0 }}
+                onClick={handleSaveLightboxImage}
+                disabled={savingPhoto}
+              >
+                <Download size={15} />
+                {savingPhoto ? 'Đang lưu...' : 'Lưu ảnh'}
+              </button>
             </div>
           </div>
         </div>
