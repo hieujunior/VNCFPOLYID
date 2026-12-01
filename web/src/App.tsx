@@ -1177,8 +1177,13 @@ export function App() {
             </div>
           )}
 
-          {tab === 'profile' && (
-            <div className="grid-desktop-2">
+          {tab === 'profile' && (() => {
+            const hasSecondProfileCard = Boolean(
+              (user?.faceImages && user.faceImages.length > 0) ||
+                localStorage.getItem('fpoly_auth_method') === 'email'
+            );
+            return (
+            <div className={hasSecondProfileCard ? 'grid-desktop-2' : undefined}>
               <div className="card">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 12 }}>
                   {user?.avatar && (
@@ -1289,13 +1294,14 @@ export function App() {
                 </div>
               )}
 
-              <div style={{ gridColumn: '1 / -1' }}>
+              <div style={hasSecondProfileCard ? { gridColumn: '1 / -1' } : undefined}>
                 <button className="btn btn-outline btn-full" onClick={handleLogout}>
                   <LogOut size={16} /> Đăng xuất
                 </button>
               </div>
             </div>
-          )}
+            );
+          })()}
         </main>
       </div>
 
