@@ -88,9 +88,10 @@ export function startFallbackPoller() {
       );
       if (!activeUserIds.length) return;
 
+      const concurrency = Math.max(1, Number(process.env.POLL_CONCURRENCY || 10));
       let stateMutated = false;
 
-      for (const uid of activeUserIds) {
+      const pollOneUser = async (uid) => {
         const u = state.users[uid];
         try {
           let msgRes = await fetch(`${u.backendUrl}/api/staff/app/message`, {
@@ -110,7 +111,7 @@ export function startFallbackPoller() {
 
           if (msgRes.status === 401) {
             const refreshed = await refreshUpstreamToken(u.email, u.code);
-            if (!refreshed.ok) continue;
+            if (!refreshed.ok) return;
             u.tokenBackend = refreshed.tokenBackend;
             u.backendUrl = refreshed.backendUrl;
             stateMutated = true;
@@ -130,20 +131,20 @@ export function startFallbackPoller() {
             });
           }
 
-          if (!msgRes.ok) continue;
+          if (!msgRes.ok) return;
           const rawJson = await msgRes.json();
           const messages = parseAppMessages(rawJson, u.idCompany).filter((m) => m.timeGet);
-          if (!messages.length) continue;
+          if (!messages.length) return;
 
           const newestTime = messages[0].timeGet;
           if (!u.lastTimeGet) {
             u.lastTimeGet = newestTime;
             stateMutated = true;
-            continue;
+            return;
           }
 
           const newOnes = messages.filter((m) => m.timeGet > u.lastTimeGet).reverse();
-          if (!newOnes.length) continue;
+          if (!newOnes.length) return;
 
           u.lastTimeGet = newestTime;
           stateMutated = true;
@@ -163,6 +164,11 @@ export function startFallbackPoller() {
         } catch {
           // continue polling other active users
         }
+      };
+
+      for (let i = 0; i < activeUserIds.length; i += concurrency) {
+        const chunk = activeUserIds.slice(i, i + concurrency);
+        await Promise.allSettled(chunk.map((uid) => pollOneUser(uid)));
       }
 
       if (stateMutated) {
