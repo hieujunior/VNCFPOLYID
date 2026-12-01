@@ -1294,7 +1294,7 @@ export function App() {
                 </div>
               )}
 
-              <div style={hasSecondProfileCard ? { gridColumn: '1 / -1' } : undefined}>
+              <div className="mobile-only" style={hasSecondProfileCard ? { gridColumn: '1 / -1' } : undefined}>
                 <button className="btn btn-outline btn-full" onClick={handleLogout}>
                   <LogOut size={16} /> Đăng xuất
                 </button>

@@ -590,4 +590,8 @@ body {
     right: 24px;
     transform: none;
   }
+
+  .mobile-only {
+    display: none !important;
+  }
 }
