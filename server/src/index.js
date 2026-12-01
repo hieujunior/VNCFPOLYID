@@ -1,58 +1,129 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import cors from 'cors';
 import express from 'express';
 import { initVapid } from './vapid.js';
 import {
+  deleteSession,
   getDb,
+  getSessionById,
   getSubscriptions,
   removeSubscriptionByEndpoint,
+  saveSession,
   saveSubscription,
-  updateDb
+  updateDb,
+  upsertPollUser
 } from './store.js';
 import { sendPushToUser } from './pushService.js';
+import { handleInstantPush, startFallbackPoller } from './poller.js';
 import {
-  encryptEmail,
   forwardUpstream,
   isProxyMode,
   mockCheckin,
-  mockLoginEmail
+  mockLoginEmail,
+  parseAppMessages,
+  refreshUpstreamToken
 } from './upstream.js';
 
 const app = express();
+app.set('trust proxy', true);
 const PORT = Number(process.env.PORT || 4000);
+const SESSION_TTL_SECONDS = 90 * 86400; // 90 days rolling
+const CLOUD_URL = (process.env.UPSTREAM_API_URL || 'https://cloud.poly.edu.vn').replace(/\/+$/, '');
+const BIFACE_APP_URL = (process.env.UPSTREAM_APP_URL || 'https://biface.poly.edu.vn').replace(/\/+$/, '');
 const vapid = initVapid();
 
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
 
-function resolveUserId(req) {
-  const auth = req.headers.authorization || '';
-  if (auth.startsWith('Bearer mock_token_')) {
-    return auth.replace('Bearer mock_token_', '').trim();
+function getCookie(req, name) {
+  const cookie = req.headers.cookie || '';
+  for (const part of cookie.split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k === name) return decodeURIComponent(v.join('='));
   }
-  const claims = decodeBearerClaims(req);
-  if (claims.id_staff) return claims.id_staff;
+  return null;
+}
+
+function getSessionId(req) {
+  const auth = req.headers.authorization || '';
+  const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  return bearer || getCookie(req, 'fpoly_sid');
+}
+
+function resolveUserId(req) {
+  const sid = getSessionId(req);
+  if (sid) {
+    if (sid.startsWith('mock_token_')) return sid.replace('mock_token_', '').trim();
+    const sess = getSessionById(sid);
+    if (sess?.idStaff) return sess.idStaff;
+  }
   return req.body?.userId || req.query?.userId || 'FPOLY_PH12345';
 }
 
-function decodeBearerClaims(req) {
-  const auth = req.headers.authorization || '';
-  const token = auth.replace(/^Bearer\s+/i, '').trim();
-  if (token.split('.').length !== 3) return {};
-  try {
-    return JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
-  } catch {
-    return {};
+function buildCookieHeader(req, sid, maxAgeSeconds) {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const parts = [
+    `fpoly_sid=${sid}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${maxAgeSeconds}`
+  ];
+  if (isHttps) parts.push('Secure');
+  return parts.join('; ');
+}
+
+async function upstreamFetch(sess, sid, targetUrl, init = {}) {
+  const makeHeaders = (token) => ({
+    'Content-Type': 'application/json',
+    ...init.headers,
+    Authorization: `Bearer ${token}`
+  });
+
+  let res = await fetch(targetUrl, {
+    ...init,
+    headers: makeHeaders(sess.tokenBackend),
+    signal: init.signal || AbortSignal.timeout(8000)
+  });
+
+  if (res.status === 401 && sess.email) {
+    const refreshed = await refreshUpstreamToken(sess.email, sess.code);
+    if (refreshed.ok) {
+      sess.tokenBackend = refreshed.tokenBackend;
+      sess.tokenCloud = refreshed.tokenCloud;
+      sess.backendUrl = refreshed.backendUrl;
+      if (sid) saveSession(sid, sess, SESSION_TTL_SECONDS);
+      upsertPollUser({
+        email: sess.email,
+        code: sess.code,
+        backendUrl: sess.backendUrl,
+        idCompany: sess.idCompany,
+        idStaff: sess.idStaff,
+        tokenBackend: sess.tokenBackend
+      });
+      res = await fetch(targetUrl, {
+        ...init,
+        headers: makeHeaders(sess.tokenBackend),
+        signal: init.signal || AbortSignal.timeout(8000)
+      });
+    }
   }
+  return res;
 }
 
 app.get('/api/health', (_req, res) => {
+  const pollerEnabled = isProxyMode() && process.env.POLLER_ENABLED !== 'false';
+  const pollIntervalMs = Math.max(3000, Number(process.env.POLL_INTERVAL_MS || 4000));
   res.json({
     ok: true,
     mode: isProxyMode() ? 'proxy' : 'mock',
+    pollerEnabled,
+    pollIntervalMs,
     subscriptionsCount: getSubscriptions().length,
+    instantWebhookConfigured: Boolean(process.env.INSTANT_WEBHOOK_SECRET?.trim()),
     vapidSubject: vapid.subject
   });
 });
@@ -67,12 +138,28 @@ app.post('/api/push/subscribe', (req, res) => {
   if (!subscription?.endpoint || !subscription?.keys?.p256dh || !subscription?.keys?.auth) {
     return res.status(400).json({ ok: false, message: 'Invalid PushSubscription payload' });
   }
+  const sid = getSessionId(req);
+  const sess = sid ? getSessionById(sid) : null;
+  const resolvedUid = sess?.idStaff || userId || resolveUserId(req);
+
   const subs = saveSubscription({
-    userId: userId || resolveUserId(req),
+    userId: resolvedUid,
     platform: platform || 'unknown',
     standalone: Boolean(standalone),
     subscription
   });
+
+  if (sess) {
+    upsertPollUser({
+      email: sess.email,
+      code: sess.code,
+      backendUrl: sess.backendUrl,
+      idCompany: sess.idCompany,
+      idStaff: sess.idStaff,
+      tokenBackend: sess.tokenBackend
+    });
+  }
+
   res.json({ ok: true, totalSubscriptions: subs.length });
 });
 
@@ -89,17 +176,40 @@ app.post('/api/push/test', async (req, res) => {
   const userId = resolveUserId(req);
   const { title, body } = req.body || {};
   const result = await sendPushToUser(userId, {
-    title: title || 'FPOLYID — Thử nghiệm Web Push',
+    title: title || 'VNCFPOLYID — Thử nghiệm Web Push',
     body: body || 'Thông báo đẩy hoạt động ngay cả khi bạn không mở trang!',
     url: '/notifications',
-    tag: 'fpolyid-test'
+    tag: 'vncfpolyid-test'
   });
   res.json({ ok: true, ...result });
 });
 
-// --- FPOLYID Auth & Profile endpoints ---
+// --- Path 1: Instant Webhook Push (< 1s) ---
+app.post('/api/push/instant', async (req, res) => {
+  const expectedSecret = process.env.INSTANT_WEBHOOK_SECRET?.trim();
+  if (!expectedSecret) {
+    return res.status(503).json({
+      ok: false,
+      message: 'INSTANT_WEBHOOK_SECRET is not configured on server'
+    });
+  }
+
+  const headerSecret = req.headers['x-webhook-secret'];
+  const auth = req.headers.authorization || '';
+  const bearerSecret = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const provided = typeof headerSecret === 'string' ? headerSecret.trim() : bearerSecret;
+
+  if (!provided || provided !== expectedSecret) {
+    return res.status(401).json({ ok: false, message: 'Unauthorized webhook secret' });
+  }
+
+  const result = await handleInstantPush(req.body || {});
+  return res.json(result);
+});
+
+// --- Auth & Profile endpoints ---
 app.post('/api/auth/google', async (req, res) => {
-  const { credential, email: rawEmail, name: rawName } = req.body || {};
+  const { credential, email: rawEmail, name: rawName, code } = req.body || {};
   let email = rawEmail;
   let name = rawName;
   let picture = '';
@@ -122,95 +232,82 @@ app.post('/api/auth/google', async (req, res) => {
 
   if (isProxyMode()) {
     try {
-      const encrypted = encryptEmail(email);
-      const upstream = await forwardUpstream(req, '/api/login_app/email', {
-        method: 'POST',
-        body: {
-          email: encrypted,
-          token_device: req.body?.token_device || '',
-          uuid: req.body?.uuid || 'D2E5F748-7532-47CE-A475-3DED0A2364A1',
-          type_os: Number.isInteger(req.body?.type_os) ? req.body.type_os : 1,
-          code: req.body?.code || 'fptpoly'
-        }
-      });
-      if (!upstream.ok) {
-        console.error('[auth/google] upstream error:', upstream.status, upstream.body);
-        const msg =
-          upstream.body?.message ||
-          upstream.body?.mess ||
-          upstream.body?.msg ||
-          upstream.body?.error ||
-          `Đăng nhập trường thất bại (HTTP ${upstream.status})`;
-        return res.status(upstream.status).json({
-          success: false,
-          message: msg,
-          upstream: upstream.body
-        });
-      }
-      const raw = upstream.body || {};
-      const token = raw.token_backend || raw.token || raw.data?.token_backend || raw.data?.token;
-      const backendUrl = raw.backend_url || raw.data?.backend_url || '';
-      if (!token) {
+      const schoolCode = code || 'fptpoly';
+      const authResult = await refreshUpstreamToken(email, schoolCode);
+      if (!authResult.ok) {
+        const raw = authResult.raw || {};
         const msg =
           raw.status === 10003
-            ? 'Tài khoản chưa được đăng kí trên hệ thống BIFACE (status: 10003). Vui lòng chọn đúng tài khoản @fpt.edu.vn.'
-            : raw.message || `Đăng nhập trường thất bại (status: ${raw.status ?? 'unknown'})`;
-        return res.status(401).json({
-          success: false,
-          message: msg,
-          raw
-        });
+            ? 'Tài khoản chưa được đăng kí trên hệ thống BIFACE (status: 10003).'
+            : raw.message || `Đăng nhập thất bại (status: ${raw.status ?? 'unknown'})`;
+        return res.status(401).json({ success: false, message: msg });
       }
-      const resolvedBackendUrl =
-        backendUrl && !backendUrl.startsWith('http')
-          ? `https://${backendUrl}`
-          : backendUrl || 'https://cloud.poly.edu.vn';
 
-      let profileData = {};
+      let prof = {};
       try {
-        const profRes = await fetch('https://cloud.poly.edu.vn/api/user/biface_getbytoken', {
+        const profRes = await fetch(`${CLOUD_URL}/api/user/biface_getbytoken`, {
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${raw.token_cloud || token}`
-          }
+            Authorization: `Bearer ${authResult.tokenCloud || authResult.tokenBackend}`
+          },
+          signal: AbortSignal.timeout(8000)
         });
         if (profRes.ok) {
           const profJson = await profRes.json();
-          if (profJson?.data) profileData = profJson.data;
+          if (profJson?.data) prof = profJson.data;
         }
       } catch {
-        // ignore optional profile hydration failure
+        // ignore optional profile hydration error
       }
 
-      let jwtClaims = {};
-      try {
-        if (token.split('.').length === 3) {
-          jwtClaims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
-        }
-      } catch {
-        // ignore
-      }
+      const sid = crypto.randomUUID();
+      const session = {
+        tokenBackend: authResult.tokenBackend,
+        tokenCloud: authResult.tokenCloud,
+        backendUrl: authResult.backendUrl,
+        idCompany: Number(prof.id_company || authResult.idCompany || 128),
+        idStaff: String(prof.id_staff || ''),
+        id: Number(prof.id || 0),
+        objectId: String(prof.object_id || ''),
+        email: String(prof.email || email),
+        code: schoolCode,
+        name: String(prof.name || name || email.split('@')[0]),
+        role:
+          typeof prof.level === 'object' && prof.level
+            ? String(prof.level.name || 'Sinh viên')
+            : 'Sinh viên',
+        department:
+          typeof prof.department === 'object' && prof.department
+            ? String(prof.department.name || '')
+            : '',
+        birthday: String(prof.birthday || '')
+      };
 
+      saveSession(sid, session, SESSION_TTL_SECONDS);
+      upsertPollUser({
+        email: session.email,
+        code: session.code,
+        backendUrl: session.backendUrl,
+        idCompany: session.idCompany,
+        idStaff: session.idStaff,
+        tokenBackend: session.tokenBackend
+      });
+
+      res.setHeader('Set-Cookie', buildCookieHeader(req, sid, SESSION_TTL_SECONDS));
       return res.json({
         success: true,
-        token,
-        backend_url: resolvedBackendUrl,
-        token_cloud: raw.token_cloud,
-        token_mess: raw.token_mess,
+        token: sid,
         user: {
-          id: profileData.id_staff || jwtClaims.id_staff || raw.code || email,
-          email: profileData.email || email,
-          name: profileData.name || name || raw.name || email.split('@')[0],
-          code: profileData.id_staff || jwtClaims.id_staff || raw.code || '',
-          role: profileData.level?.name || 'Sinh viên / Nhân sự',
-          department:
-            profileData.department?.name ||
-            (raw.id_company ? `Đơn vị #${raw.id_company}` : 'FPT Polytechnic'),
-          campus: resolvedBackendUrl.replace(/^https?:\/\//, ''),
+          id: session.idStaff || session.email,
+          email: session.email,
+          name: session.name,
+          code: session.idStaff,
+          role: session.role,
+          department: session.department,
+          campus: req.hostname || 'beface.vnc.io.vn',
           avatar: picture,
           bifaceRegistered: true
-        },
-        raw
+        }
       });
     } catch (err) {
       return res.status(502).json({ success: false, message: err.message });
@@ -255,53 +352,96 @@ app.post('/api/user/biface_getbytoken', async (req, res) => {
   return res.json({ success: true, token: `mock_token_${db.users[0].id}`, user: db.users[0] });
 });
 
+// --- Media proxy: hides biface.poly.edu.vn from browser ---
+app.get('/api/media/:kind/:file', async (req, res) => {
+  const { kind, file } = req.params;
+  if (kind !== '0' && kind !== '1') {
+    return res.status(400).end();
+  }
+  const sid = getSessionId(req);
+  const sess = sid ? getSessionById(sid) : null;
+  const companyId = req.query.c || String(sess?.idCompany || 128);
+  try {
+    const upstream = await fetch(
+      `${BIFACE_APP_URL}/view/image/${kind}/${encodeURIComponent(String(companyId))}/${encodeURIComponent(file)}`,
+      { signal: AbortSignal.timeout(8000) }
+    );
+    if (!upstream.ok) return res.status(404).end();
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    res.setHeader('Content-Type', upstream.headers.get('content-type') || 'image/png');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(buf);
+  } catch {
+    return res.status(502).end();
+  }
+});
+
 app.get('/api/staff/get_by_token', async (req, res) => {
   if (isProxyMode()) {
+    const sid = getSessionId(req);
+    const sess = getSessionById(sid);
+    if (!sess) return res.status(401).json({ success: false, message: 'Phiên đăng nhập hết hạn' });
+
     try {
-      const upstream = await forwardUpstream(req, '/api/staff/get_by_token');
-      if (!upstream.ok) return res.status(upstream.status).json(upstream.body);
-      const d = upstream.body?.data || {};
-      const objectId = d.object_id || '';
-      const companyId = d.id_company || 128;
+      const up = await upstreamFetch(sess, sid, `${sess.backendUrl}/api/staff/get_by_token`);
+      if (!up.ok) return res.status(up.status).json({ success: false });
+      const upJson = await up.json();
+      const d = upJson?.data || {};
+      const objectId = String(d.object_id || sess.objectId || '');
+      const companyId = Number(d.id_company || sess.idCompany || 128);
       let avatar = '';
       let faceImages = [];
 
       if (objectId) {
-        try {
-          const [imgRes, allRes] = await Promise.all([
-            fetch(`https://biface.poly.edu.vn/api/staff/getImageFace/${objectId}`),
-            fetch(`https://biface.poly.edu.vn/api/staff/getAllFace/${objectId}`)
-          ]);
-          if (imgRes.ok) {
-            const imgJson = await imgRes.json();
-            if (imgJson?.data?.imgFace) {
-              avatar = `https://biface.poly.edu.vn/view/image/1/${companyId}/${imgJson.data.imgFace}`;
-            }
+        const [imgRes, allRes] = await Promise.all([
+          fetch(`${BIFACE_APP_URL}/api/staff/getImageFace/${objectId}`, {
+            signal: AbortSignal.timeout(6000)
+          }).catch(() => null),
+          fetch(`${BIFACE_APP_URL}/api/staff/getAllFace/${objectId}`, {
+            signal: AbortSignal.timeout(6000)
+          }).catch(() => null)
+        ]);
+        if (imgRes?.ok) {
+          const ij = await imgRes.json();
+          if (ij?.data?.imgFace) {
+            avatar = `/api/media/1/${encodeURIComponent(ij.data.imgFace)}?c=${companyId}`;
           }
-          if (allRes.ok) {
-            const allJson = await allRes.json();
-            if (Array.isArray(allJson?.img)) {
-              faceImages = allJson.img
-                .filter((x) => x?.imgFace)
-                .map((x) => ({
-                  id: x._id || x.imgFace,
-                  url: `https://biface.poly.edu.vn/view/image/0/${companyId}/${x.imgFace}`,
-                  timeget: x.timeget || '',
-                  idCamera: x.idCamera || ''
-                }));
-            }
+        }
+        if (allRes?.ok) {
+          const aj = await allRes.json();
+          if (Array.isArray(aj?.img)) {
+            faceImages = aj.img
+              .filter((x) => x?.imgFace)
+              .map((x) => ({
+                id: String(x._id || x.imgFace),
+                url: `/api/media/0/${encodeURIComponent(x.imgFace)}?c=${companyId}`,
+                timeget: String(x.timeget || ''),
+                idCamera: String(x.idCamera || '')
+              }));
           }
-        } catch {
-          // ignore face image fetch errors
         }
       }
 
       return res.json({
         success: true,
         data: {
-          ...d,
+          id: String(d.id_staff || sess.idStaff),
+          email: String(d.email || sess.email),
+          name: String(d.name || sess.name),
+          code: String(d.id_staff || sess.idStaff),
+          role:
+            typeof d.level === 'object' && d.level
+              ? String(d.level.name || sess.role)
+              : sess.role,
+          department:
+            typeof d.department === 'object' && d.department
+              ? String(d.department.name || sess.department)
+              : sess.department,
+          campus: req.hostname || 'beface.vnc.io.vn',
+          birthday: String(d.birthday || ''),
           avatar: avatar || faceImages[0]?.url || '',
-          faceImages
+          faceImages,
+          bifaceRegistered: true
         }
       });
     } catch (err) {
@@ -314,8 +454,14 @@ app.get('/api/staff/get_by_token', async (req, res) => {
 
 app.post('/api/staff/update_password', async (req, res) => {
   if (isProxyMode()) {
-    const upstream = await forwardUpstream(req, '/api/staff/update_password');
-    return res.status(upstream.status).json(upstream.body);
+    const sid = getSessionId(req);
+    const sess = getSessionById(sid);
+    if (!sess) return res.status(401).json({ success: false });
+    const up = await upstreamFetch(sess, sid, `${sess.backendUrl}/api/staff/update_password`, {
+      method: 'POST',
+      body: JSON.stringify(req.body || {})
+    });
+    return res.status(up.status).json(await up.json().catch(() => ({})));
   }
   const { oldPassword, newPassword } = req.body || {};
   if (!oldPassword || !newPassword) {
@@ -329,8 +475,17 @@ app.post('/api/staff/update_password', async (req, res) => {
 
 app.post('/api/logout_app', async (req, res) => {
   if (isProxyMode()) {
-    const upstream = await forwardUpstream(req, '/api/logout_app');
-    return res.status(upstream.status).json(upstream.body);
+    const sid = getSessionId(req);
+    const sess = getSessionById(sid);
+    if (sid) deleteSession(sid);
+    if (sess) {
+      await fetch(`${sess.backendUrl}/api/logout_app`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sess.tokenBackend}` }
+      }).catch(() => {});
+    }
+    res.setHeader('Set-Cookie', buildCookieHeader(req, '', 0));
+    return res.json({ success: true });
   }
   return res.json({ success: true });
 });
@@ -338,144 +493,85 @@ app.post('/api/logout_app', async (req, res) => {
 // --- Check-in & Location Config endpoints ---
 app.get('/api/mobile_checkin/mobile_checkin_configs/', async (req, res) => {
   if (isProxyMode()) {
-    try {
-      const claims = decodeBearerClaims(req);
-      const suffix = claims.id_company ? `${claims.id_company}` : '';
-      const upstream = await forwardUpstream(req, `/api/mobile_checkin/mobile_checkin_configs/${suffix}`);
-      if (upstream.ok) return res.json(upstream.body);
-    } catch {
-      // fall through to default shifts
-    }
-    return res.json({ success: true, data: getDb().configs });
+    return res.json({ success: true, data: { requireFace: false, requireGps: false, shifts: [] } });
   }
   return res.json({ success: true, data: getDb().configs });
 });
 
 app.get('/api/mobile_checkin/mobile_checkin_config_location/staff/', async (req, res) => {
   if (isProxyMode()) {
-    try {
-      const claims = decodeBearerClaims(req);
-      const suffix = claims.id || claims.id_staff || '';
-      const upstream = await forwardUpstream(
-        req,
-        `/api/mobile_checkin/mobile_checkin_config_location/staff/${suffix}`
-      );
-      if (upstream.ok) return res.json(upstream.body);
-    } catch {
-      // fall through
-    }
     return res.json({ success: true, data: [] });
   }
   return res.json({ success: true, data: getDb().locations });
 });
 
-function parseAppMessages(rawBody, companyId = 128) {
-  const list = Array.isArray(rawBody?.data) ? rawBody.data : [];
-  return list.map((row, idx) => {
-    let parsed = {};
-    try {
-      parsed = typeof row.content === 'string' ? JSON.parse(row.content) : row.content || {};
-    } catch {
-      parsed = {};
-    }
-    const rawImg = parsed.url_image || '';
-    const fileName = rawImg ? rawImg.split('/').pop() : '';
-    const imageUrl = fileName
-      ? `https://biface.poly.edu.vn/view/image/1/${companyId}/${fileName}`
-      : '';
-    return {
-      id: String(row.id || row._id || `msg-${idx}`),
-      title: parsed.title || 'Thông báo BiFace',
-      body: parsed.message || (typeof row.content === 'string' ? row.content : ''),
-      sender: parsed.id_camera ? `Máy BiFace #${parsed.id_camera}` : parsed.name_department || 'BiFace',
-      createdAt: parsed.time_get
-        ? parsed.time_get.replace(' ', 'T')
-        : row.created_at || new Date().toISOString(),
-      timeGet: parsed.time_get || '',
-      idCamera: String(parsed.id_camera || ''),
-      imageUrl,
-      read: Boolean(row.is_seen ?? row.read)
-    };
-  });
-}
-
 app.all('/api/time_keeping/get_by_id_staff', async (req, res) => {
   if (isProxyMode()) {
+    const sid = getSessionId(req);
+    const sess = getSessionById(sid);
+    if (!sess) return res.status(401).json({ success: false, data: [] });
+
     try {
-      const claims = decodeBearerClaims(req);
       const end = new Date();
       const start = new Date(end.getTime() - 30 * 86400_000);
-      const startDate = start.toISOString().slice(0, 10);
-      const endDate = end.toISOString().slice(0, 10);
-      const [upstream, msgUpstream] = await Promise.all([
-        forwardUpstream(req, '/api/time_keeping/get_by_id_staff', {
+      const [tkRes, msgRes] = await Promise.all([
+        upstreamFetch(sess, sid, `${sess.backendUrl}/api/time_keeping/get_by_id_staff`, {
           method: 'POST',
-          body: req.body && Object.keys(req.body).length
-            ? req.body
-            : { id_staff: claims.id || claims.id_staff, start_date: startDate, end_date: endDate }
+          body: JSON.stringify({
+            id_staff: sess.id || sess.idStaff,
+            start_date: start.toISOString().slice(0, 10),
+            end_date: end.toISOString().slice(0, 10)
+          })
         }),
-        forwardUpstream(req, '/api/staff/app/message', {
+        upstreamFetch(sess, sid, `${sess.backendUrl}/api/staff/app/message`, {
           method: 'POST',
-          body: {
-            id_company: claims.id_company || 128,
-            id_staff: claims.id_staff,
+          body: JSON.stringify({
+            id_company: sess.idCompany,
+            id_staff: sess.idStaff,
             index: 1,
             item_per_page: 50
-          }
-        }).catch(() => ({ ok: false, body: null }))
+          })
+        }).catch(() => null)
       ]);
 
-      const appMessages = msgUpstream.ok
-        ? parseAppMessages(msgUpstream.body, claims.id_company || 128)
-        : [];
+      const appMessages = msgRes?.ok ? parseAppMessages(await msgRes.json(), sess.idCompany) : [];
+      if (!tkRes.ok) return res.json({ success: false, data: [] });
 
-      if (upstream.ok) {
-        const rawList = Array.isArray(upstream.body?.data?.timekeepings)
-          ? upstream.body.data.timekeepings
-          : Array.isArray(upstream.body?.data)
-            ? upstream.body.data
-            : [];
-        const mapped = rawList
-          .map((item) => {
-            const timeInStr = (item.time_in || '').replace('T', ' ');
-            const dateStr = (item.time_in || item.date || '').slice(0, 10);
-            const cam = String(item.box_engine_id || '');
-            const matchedMsg =
-              appMessages.find((m) => m.timeGet && m.timeGet === timeInStr) ||
-              appMessages.find(
-                (m) => m.timeGet.startsWith(dateStr) && (!cam || m.idCamera === cam)
-              );
-            const imgFile = item.image_face || item.imgFace || item.image || item.img_in || '';
-            const companyId = claims.id_company || 128;
-            const imageUrl =
-              matchedMsg?.imageUrl ||
-              (imgFile ? `https://biface.poly.edu.vn/view/image/1/${companyId}/${imgFile}` : '');
+      const tkJson = await tkRes.json();
+      const rawList = Array.isArray(tkJson?.data?.timekeepings) ? tkJson.data.timekeepings : [];
+      const mapped = rawList
+        .map((item) => {
+          const timeInStr = String(item.time_in || '').replace('T', ' ');
+          const dateStr = String(item.time_in || item.date || '').slice(0, 10);
+          const cam = String(item.box_engine_id || '');
+          const matched =
+            appMessages.find((m) => m.timeGet && m.timeGet === timeInStr) ||
+            appMessages.find((m) => m.timeGet.startsWith(dateStr) && (!cam || m.idCamera === cam));
+          const shiftObj = item.shift || {};
+          return {
+            id: String(item.id || `${item.date}-${shiftObj.name || ''}`),
+            userId: String(item.id_staff || sess.idStaff),
+            type_checkin: item.time_out ? 'checkout' : 'checkin',
+            shift: shiftObj.name
+              ? `${shiftObj.name} (${shiftObj.time_in?.slice(0, 5)} - ${shiftObj.time_out?.slice(0, 5)})`
+              : 'Ca học',
+            locationName:
+              [item.name_department, item.box_engine_id ? `Máy BiFace #${item.box_engine_id}` : '']
+                .filter(Boolean)
+                .join(' • ') || 'FPT Polytechnic',
+            latitude: 0,
+            longitude: 0,
+            distanceMeters: 0,
+            timeIn: String(item.time_in || ''),
+            timeOut: String(item.time_out || ''),
+            imageUrl: matched?.imageUrl || '',
+            timestamp: String(item.time_in || item.date || new Date().toISOString()),
+            status: 'success'
+          };
+        })
+        .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 
-            return {
-              id: String(item.id || `${item.date}-${item.shift?.name || ''}`),
-              userId: item.id_staff || claims.id_staff || '',
-              type_checkin: item.time_out ? 'checkout' : 'checkin',
-              shift: item.shift?.name
-                ? `${item.shift.name} (${item.shift.time_in?.slice(0, 5)} - ${item.shift.time_out?.slice(0, 5)})`
-                : 'Ca học',
-              locationName:
-                [item.name_department, item.box_engine_id ? `Máy BiFace #${item.box_engine_id}` : '']
-                  .filter(Boolean)
-                  .join(' • ') || 'FPT Polytechnic',
-              latitude: 0,
-              longitude: 0,
-              distanceMeters: 0,
-              timeIn: item.time_in || '',
-              timeOut: item.time_out || '',
-              imageUrl,
-              timestamp: item.time_in || item.date || new Date().toISOString(),
-              status: 'success'
-            };
-          })
-          .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-        return res.json({ success: true, data: mapped, raw: upstream.body });
-      }
-      return res.json({ success: false, data: [], upstream: upstream.body });
+      return res.json({ success: true, data: mapped });
     } catch (err) {
       return res.json({ success: false, data: [], message: err.message });
     }
@@ -485,67 +581,52 @@ app.all('/api/time_keeping/get_by_id_staff', async (req, res) => {
 
 app.post('/api/time_keeping/staff_checkin', async (req, res) => {
   const userId = resolveUserId(req);
-  let checkinData;
-  let success = true;
-
   if (isProxyMode()) {
-    try {
-      const upstream = await forwardUpstream(req, '/api/time_keeping/staff_checkin');
-      success = upstream.ok;
-      checkinData = upstream.body;
-      if (!success) {
-        return res.status(upstream.status).json(upstream.body);
-      }
-    } catch (err) {
-      return res.status(502).json({ success: false, message: err.message });
-    }
-  } else {
-    checkinData = mockCheckin(req.body);
+    return res.status(403).json({
+      success: false,
+      message: 'Tài khoản sinh viên chỉ ghi nhận điểm danh qua máy BiFace.'
+    });
   }
-
-  // Trigger Web Push notification on successful attendance
+  const checkinData = mockCheckin(req.body);
   const timeStr = new Date(checkinData?.timestamp || Date.now()).toLocaleTimeString('vi-VN', {
     hour: '2-digit',
     minute: '2-digit'
   });
   const isCheckout = req.body?.type_checkin === 'checkout';
   const pushResult = await sendPushToUser(userId, {
-    title: isCheckout ? 'FPOLYID — Điểm danh ra thành công' : 'FPOLYID — Điểm danh thành công',
+    title: isCheckout ? 'VNCFPOLYID — Điểm danh ra thành công' : 'VNCFPOLYID — Điểm danh thành công',
     body: `Bạn đã ${isCheckout ? 'checkout' : 'checkin'} lúc ${timeStr}${checkinData?.shift ? ` • ${checkinData.shift}` : ''}`,
     url: '/notifications',
-    tag: 'fpolyid-checkin',
+    tag: 'vncfpolyid-checkin',
     data: { checkinId: checkinData?.id, timestamp: checkinData?.timestamp }
   });
-
-  return res.json({
-    success: true,
-    data: checkinData,
-    push: pushResult
-  });
+  return res.json({ success: true, data: checkinData, push: pushResult });
 });
 
 // --- Messages & Department endpoints ---
 app.all('/api/message/get_list_history', async (req, res) => {
   if (isProxyMode()) {
+    const sid = getSessionId(req);
+    const sess = getSessionById(sid);
+    if (!sess) return res.status(401).json({ success: false, data: [] });
+
     try {
-      const claims = decodeBearerClaims(req);
-      const upstream = await forwardUpstream(req, '/api/staff/app/message', {
+      const msgRes = await upstreamFetch(sess, sid, `${sess.backendUrl}/api/staff/app/message`, {
         method: 'POST',
-        body: {
-          id_company: claims.id_company || 128,
-          id_staff: claims.id_staff,
+        body: JSON.stringify({
+          id_company: sess.idCompany,
+          id_staff: sess.idStaff,
           index: Number(req.query.index || 1),
           item_per_page: Number(req.query.limit || 30)
-        }
+        })
       });
-      if (upstream.ok) {
-        return res.json({
-          success: true,
-          data: parseAppMessages(upstream.body, claims.id_company || 128),
-          count: upstream.body?.count ?? 0
-        });
-      }
-      return res.json({ success: false, data: [], upstream: upstream.body });
+      if (!msgRes.ok) return res.json({ success: false, data: [] });
+      const raw = await msgRes.json();
+      return res.json({
+        success: true,
+        data: parseAppMessages(raw, sess.idCompany),
+        count: raw?.count ?? 0
+      });
     } catch (err) {
       return res.json({ success: false, data: [], message: err.message });
     }
@@ -555,8 +636,7 @@ app.all('/api/message/get_list_history', async (req, res) => {
 
 app.post('/api/message/send_message', async (req, res) => {
   if (isProxyMode()) {
-    const upstream = await forwardUpstream(req, '/api/message/send_message');
-    return res.status(upstream.status).json(upstream.body);
+    return res.status(403).json({ success: false, message: 'Không hỗ trợ gửi tin từ vai trò sinh viên' });
   }
   const { title, body } = req.body || {};
   const msg = {
@@ -574,24 +654,13 @@ app.post('/api/message/send_message', async (req, res) => {
     title: msg.title,
     body: msg.body,
     url: '/notifications',
-    tag: 'fpolyid-message'
+    tag: 'vncfpolyid-message'
   });
   return res.json({ success: true, data: msg, push });
 });
 
 app.get('/api/department/supervisor/get_by_id_staff/', async (req, res) => {
   if (isProxyMode()) {
-    try {
-      const claims = decodeBearerClaims(req);
-      const suffix = claims.id || claims.id_staff || '';
-      const upstream = await forwardUpstream(
-        req,
-        `/api/department/supervisor/get_by_id_staff/${suffix}`
-      );
-      if (upstream.ok) return res.json(upstream.body);
-    } catch {
-      // fall through
-    }
     return res.json({ success: false, data: null });
   }
   return res.json({
@@ -610,12 +679,6 @@ app.get('/api/department/supervisor/get_by_id_staff/', async (req, res) => {
 
 app.get('/api/daysoff_form/statistic_all', async (req, res) => {
   if (isProxyMode()) {
-    try {
-      const upstream = await forwardUpstream(req, '/api/daysoff_form/statistic_all');
-      if (upstream.ok) return res.json(upstream.body);
-    } catch {
-      // fall through
-    }
     return res.json({ success: false, data: null });
   }
   return res.json({
@@ -634,5 +697,8 @@ if (fs.existsSync(webDistDir)) {
 }
 
 app.listen(PORT, () => {
-  console.log(`[fpolyid-server] Listening on http://localhost:${PORT} (mode=${isProxyMode() ? 'proxy' : 'mock'})`);
+  console.log(
+    `[fpolyid-server] Listening on http://localhost:${PORT} (mode=${isProxyMode() ? 'proxy' : 'mock'})`
+  );
+  startFallbackPoller();
 });

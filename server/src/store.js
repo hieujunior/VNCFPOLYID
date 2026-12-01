@@ -4,6 +4,8 @@ import path from 'node:path';
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const SUBS_FILE = path.join(DATA_DIR, 'subscriptions.json');
 const DB_FILE = path.join(DATA_DIR, 'mock-db.json');
+const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
+const POLL_STATE_FILE = path.join(DATA_DIR, 'poll-state.json');
 
 function ensureDataDir() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -82,8 +84,8 @@ const DEFAULT_DB = {
   messages: [
     {
       id: 'msg-1',
-      title: 'Chào mừng đến FPOLYID Web',
-      body: 'Bạn có thể điểm danh và nhận thông báo Web Push ngay cả khi đóng trình duyệt.',
+      title: 'Chào mừng đến VNCFPOLYID',
+      body: 'Bạn có thể nhận thông báo Web Push ngay cả khi đóng trình duyệt.',
       sender: 'Hệ thống BiFace',
       createdAt: new Date(Date.now() - 3600_000).toISOString(),
       read: false
@@ -122,4 +124,77 @@ export function updateDb(mutator) {
   const next = mutator(db) || db;
   writeJson(DB_FILE, next);
   return next;
+}
+
+// --- Opaque 90-day sessions ---
+export function getSessionById(sid) {
+  if (!sid) return null;
+  const sessions = readJson(SESSIONS_FILE, {});
+  const entry = sessions[sid];
+  if (!entry) return null;
+  if (entry.expiresAt && entry.expiresAt < Date.now()) {
+    delete sessions[sid];
+    writeJson(SESSIONS_FILE, sessions);
+    return null;
+  }
+  return entry;
+}
+
+export function saveSession(sid, data, ttlSeconds = 90 * 86400) {
+  const sessions = readJson(SESSIONS_FILE, {});
+  const now = Date.now();
+  for (const [k, v] of Object.entries(sessions)) {
+    if (v?.expiresAt && v.expiresAt < now) delete sessions[k];
+  }
+  sessions[sid] = { ...data, expiresAt: now + ttlSeconds * 1000 };
+  writeJson(SESSIONS_FILE, sessions);
+}
+
+export function deleteSession(sid) {
+  if (!sid) return;
+  const sessions = readJson(SESSIONS_FILE, {});
+  if (sid in sessions) {
+    delete sessions[sid];
+    writeJson(SESSIONS_FILE, sessions);
+  }
+}
+
+// --- Poll state & deduplication ---
+export function getPollState() {
+  const state = readJson(POLL_STATE_FILE, { users: {}, recentKeys: {} });
+  if (!state.users) state.users = {};
+  if (!state.recentKeys) state.recentKeys = {};
+  return state;
+}
+
+export function savePollState(state) {
+  writeJson(POLL_STATE_FILE, state);
+}
+
+export function upsertPollUser(user) {
+  if (!user?.idStaff || !user?.email) return;
+  const state = getPollState();
+  const prev = state.users[user.idStaff];
+  state.users[user.idStaff] = {
+    ...user,
+    lastTimeGet: user.lastTimeGet || prev?.lastTimeGet || ''
+  };
+  savePollState(state);
+}
+
+export function isDuplicatePush(dedupKey, windowMs = 90_000) {
+  const state = getPollState();
+  const ts = state.recentKeys[dedupKey];
+  if (!ts) return false;
+  return Date.now() - ts < windowMs;
+}
+
+export function markPushSent(dedupKey) {
+  const state = getPollState();
+  const now = Date.now();
+  for (const [k, ts] of Object.entries(state.recentKeys)) {
+    if (now - ts > 600_000) delete state.recentKeys[k];
+  }
+  state.recentKeys[dedupKey] = now;
+  savePollState(state);
 }

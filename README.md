@@ -16,7 +16,10 @@
   - Nhận thông báo đẩy ngay cả khi **đóng trình duyệt / không mở trang**.
   - **Android Chrome**: Bật thông báo trực tiếp 1 chạm.
   - **iPhone (iOS 16.4+)**: Tự động nhận diện chế độ Safari thường và hiển thị hướng dẫn từng bước **Chia sẻ (Share) → Thêm vào Màn hình chính (Add to Home Screen)** trước khi đăng ký Push API.
-  - **Cron Trigger 1 phút/lần (`* * * * *`)** trên Cloudflare Workers: tự động kiểm tra thông báo mới và bắn Web Push về mọi thiết bị đã đăng ký.
+  - **Dual-Path Notification Engine (khi tự host VPS Linux)**:
+    - *Path 1 (Instant < 1s)*: Webhook `POST /api/push/instant` nhận từ Android Instant Bridge (MacroDroid/Tasker).
+    - *Path 2 (Fallback 4s)*: Poller tự động 4 giây/lần trong khung giờ học (`06:30–22:00` VN), tự làm mới token và chống trùng lặp.
+  - **Cron Trigger 1 phút/lần (`* * * * *`)** trên Cloudflare Workers (nếu deploy serverless).
 - **Lịch sử điểm danh & Thông báo kèm ảnh**:
   - Sắp xếp mới nhất lên đầu, tải ảnh lười (`loading="lazy"`), có fallback khi ảnh cũ không còn tồn tại.
   - Proxy ảnh qua `/api/media/*` và giữ toàn bộ upstream token ở phía server/Worker, không lộ API gốc ra trình duyệt.
@@ -73,7 +76,11 @@ cd ..\server
 npm start
 ```
 
-### 2. Deploy lên Cloudflare Workers (Miễn phí + HTTPS sẵn)
+### 2. Deploy VPS Linux + Cloudflare Tunnel (Khuyên dùng cho Push 4s + Instant Webhook)
+
+Xem hướng dẫn chi tiết từng bước tại **[docs/vps-deploy.md](docs/vps-deploy.md)** (bao gồm PM2, cấu hình `cloudflared` và MacroDroid Android Instant Bridge).
+
+### 3. Deploy lên Cloudflare Workers (Serverless miễn phí)
 
 ```powershell
 # 1. Build frontend

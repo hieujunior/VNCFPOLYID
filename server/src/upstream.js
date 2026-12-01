@@ -131,3 +131,64 @@ export function mockCheckin(payload) {
 
   return record;
 }
+
+export async function refreshUpstreamToken(email, code = 'fptpoly') {
+  const cloudUrl = (process.env.UPSTREAM_API_URL || 'https://cloud.poly.edu.vn').replace(/\/+$/, '');
+  const encrypted = encryptEmail(email);
+  const res = await fetch(`${cloudUrl}/api/login_app/email`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: encrypted,
+      token_device: '',
+      uuid: 'D2E5F748-7532-47CE-A475-3DED0A2364A1',
+      type_os: 1,
+      code: code || 'fptpoly'
+    }),
+    signal: AbortSignal.timeout(8000)
+  });
+  const data = await res.json();
+  if (!data?.token_backend) return { ok: false, raw: data };
+  const backendUrl =
+    data.backend_url && !data.backend_url.startsWith('http')
+      ? `https://${data.backend_url}`
+      : data.backend_url || 'https://biface2.poly.edu.vn';
+  return {
+    ok: true,
+    tokenBackend: data.token_backend,
+    tokenCloud: data.token_cloud || '',
+    backendUrl,
+    idCompany: Number(data.id_company || 128)
+  };
+}
+
+export function parseAppMessages(rawBody, companyId = 128) {
+  const list = Array.isArray(rawBody?.data) ? rawBody.data : [];
+  return list.map((row, idx) => {
+    let parsed = {};
+    try {
+      parsed = typeof row.content === 'string' ? JSON.parse(row.content) : row.content || {};
+    } catch {
+      parsed = {};
+    }
+    const rawImg = String(parsed.url_image || '');
+    const fileName = rawImg ? rawImg.split('/').pop() || '' : '';
+    const imageUrl = fileName
+      ? `/api/media/1/${encodeURIComponent(fileName)}?c=${companyId}`
+      : '';
+    const timeGet = String(parsed.time_get || '');
+    return {
+      id: String(row.id || row._id || `msg-${idx}`),
+      title: String(parsed.title || 'Thông báo'),
+      body: String(parsed.message || ''),
+      sender: parsed.id_camera
+        ? `Máy BiFace #${parsed.id_camera}`
+        : String(parsed.name_department || 'Hệ thống'),
+      createdAt: timeGet ? timeGet.replace(' ', 'T') : row.created_at || new Date().toISOString(),
+      timeGet,
+      idCamera: String(parsed.id_camera || ''),
+      imageUrl,
+      read: Boolean(row.is_seen ?? row.read)
+    };
+  });
+}
