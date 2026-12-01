@@ -35,6 +35,28 @@ const CLOUD_URL = (process.env.UPSTREAM_API_URL || 'https://cloud.poly.edu.vn').
 const BIFACE_APP_URL = (process.env.UPSTREAM_APP_URL || 'https://biface.poly.edu.vn').replace(/\/+$/, '');
 const vapid = initVapid();
 
+const memCache = new Map();
+const inFlight = new Map();
+
+async function cachedCall(key, ttlMs, fn) {
+  const hit = memCache.get(key);
+  if (hit && hit.expiresAt > Date.now()) return hit.value;
+  if (inFlight.has(key)) return inFlight.get(key);
+  const p = (async () => {
+    try {
+      const val = await fn();
+      if (val !== null && val !== undefined) {
+        memCache.set(key, { value: val, expiresAt: Date.now() + ttlMs });
+      }
+      return val;
+    } finally {
+      inFlight.delete(key);
+    }
+  })();
+  inFlight.set(key, p);
+  return p;
+}
+
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
 
@@ -383,48 +405,48 @@ app.get('/api/staff/get_by_token', async (req, res) => {
     if (!sess) return res.status(401).json({ success: false, message: 'Phiên đăng nhập hết hạn' });
 
     try {
-      const up = await upstreamFetch(sess, sid, `${sess.backendUrl}/api/staff/get_by_token`);
-      if (!up.ok) return res.status(up.status).json({ success: false });
-      const upJson = await up.json();
-      const d = upJson?.data || {};
-      const objectId = String(d.object_id || sess.objectId || '');
-      const companyId = Number(d.id_company || sess.idCompany || 128);
-      let avatar = '';
-      let faceImages = [];
+      const data = await cachedCall(`profile:${sess.idStaff}`, 300_000, async () => {
+        const up = await upstreamFetch(sess, sid, `${sess.backendUrl}/api/staff/get_by_token`);
+        const d = up.ok ? (await up.json())?.data || {} : {};
+        const objectId = String(d.object_id || sess.objectId || '');
+        const companyId = Number(d.id_company || sess.idCompany || 128);
 
-      if (objectId) {
-        const [imgRes, allRes] = await Promise.all([
-          fetch(`${BIFACE_APP_URL}/api/staff/getImageFace/${objectId}`, {
-            signal: AbortSignal.timeout(6000)
-          }).catch(() => null),
-          fetch(`${BIFACE_APP_URL}/api/staff/getAllFace/${objectId}`, {
-            signal: AbortSignal.timeout(6000)
-          }).catch(() => null)
-        ]);
-        if (imgRes?.ok) {
-          const ij = await imgRes.json();
-          if (ij?.data?.imgFace) {
-            avatar = `/api/media/1/${encodeURIComponent(ij.data.imgFace)}?c=${companyId}`;
-          }
-        }
-        if (allRes?.ok) {
-          const aj = await allRes.json();
-          if (Array.isArray(aj?.img)) {
-            faceImages = aj.img
-              .filter((x) => x?.imgFace)
-              .map((x) => ({
-                id: String(x._id || x.imgFace),
-                url: `/api/media/0/${encodeURIComponent(x.imgFace)}?c=${companyId}`,
-                timeget: String(x.timeget || ''),
-                idCamera: String(x.idCamera || '')
-              }));
-          }
-        }
-      }
+        const faces = objectId
+          ? await cachedCall(`faces:${objectId}`, 86_400_000, async () => {
+              let avatar = '';
+              let faceImages = [];
+              const [imgRes, allRes] = await Promise.all([
+                fetch(`${BIFACE_APP_URL}/api/staff/getImageFace/${objectId}`, {
+                  signal: AbortSignal.timeout(2500)
+                }).catch(() => null),
+                fetch(`${BIFACE_APP_URL}/api/staff/getAllFace/${objectId}`, {
+                  signal: AbortSignal.timeout(2500)
+                }).catch(() => null)
+              ]);
+              if (imgRes?.ok) {
+                const ij = await imgRes.json();
+                if (ij?.data?.imgFace) {
+                  avatar = `/api/media/1/${encodeURIComponent(ij.data.imgFace)}?c=${companyId}`;
+                }
+              }
+              if (allRes?.ok) {
+                const aj = await allRes.json();
+                if (Array.isArray(aj?.img)) {
+                  faceImages = aj.img
+                    .filter((x) => x?.imgFace)
+                    .map((x) => ({
+                      id: String(x._id || x.imgFace),
+                      url: `/api/media/0/${encodeURIComponent(x.imgFace)}?c=${companyId}`,
+                      timeget: String(x.timeget || ''),
+                      idCamera: String(x.idCamera || '')
+                    }));
+                }
+              }
+              return avatar || faceImages.length ? { avatar, faceImages } : null;
+            })
+          : null;
 
-      return res.json({
-        success: true,
-        data: {
+        return {
           id: String(d.id_staff || sess.idStaff),
           email: String(d.email || sess.email),
           name: String(d.name || sess.name),
@@ -438,12 +460,14 @@ app.get('/api/staff/get_by_token', async (req, res) => {
               ? String(d.department.name || sess.department)
               : sess.department,
           campus: req.hostname || 'beface.vnc.io.vn',
-          birthday: String(d.birthday || ''),
-          avatar: avatar || faceImages[0]?.url || '',
-          faceImages,
+          birthday: String(d.birthday || sess.birthday || ''),
+          avatar: faces?.avatar || faces?.faceImages?.[0]?.url || '',
+          faceImages: faces?.faceImages || [],
           bifaceRegistered: true
-        }
+        };
       });
+
+      return res.json({ success: true, data });
     } catch (err) {
       return res.status(502).json({ success: false, message: err.message });
     }
@@ -505,6 +529,23 @@ app.get('/api/mobile_checkin/mobile_checkin_config_location/staff/', async (req,
   return res.json({ success: true, data: getDb().locations });
 });
 
+async function fetchAppMessagesCached(sess, sid, index = 1, limit = 50) {
+  return cachedCall(`msg:${sess.idStaff}:${index}:${limit}`, 10_000, async () => {
+    const msgRes = await upstreamFetch(sess, sid, `${sess.backendUrl}/api/staff/app/message`, {
+      method: 'POST',
+      body: JSON.stringify({
+        id_company: sess.idCompany,
+        id_staff: sess.idStaff,
+        index,
+        item_per_page: limit
+      })
+    });
+    if (!msgRes.ok) return { ok: false, list: [], count: 0 };
+    const raw = await msgRes.json();
+    return { ok: true, list: parseAppMessages(raw, sess.idCompany), count: raw?.count ?? 0 };
+  });
+}
+
 app.all('/api/time_keeping/get_by_id_staff', async (req, res) => {
   if (isProxyMode()) {
     const sid = getSessionId(req);
@@ -512,64 +553,58 @@ app.all('/api/time_keeping/get_by_id_staff', async (req, res) => {
     if (!sess) return res.status(401).json({ success: false, data: [] });
 
     try {
-      const end = new Date();
-      const start = new Date(end.getTime() - 30 * 86400_000);
-      const [tkRes, msgRes] = await Promise.all([
-        upstreamFetch(sess, sid, `${sess.backendUrl}/api/time_keeping/get_by_id_staff`, {
-          method: 'POST',
-          body: JSON.stringify({
-            id_staff: sess.id || sess.idStaff,
-            start_date: start.toISOString().slice(0, 10),
-            end_date: end.toISOString().slice(0, 10)
-          })
-        }),
-        upstreamFetch(sess, sid, `${sess.backendUrl}/api/staff/app/message`, {
-          method: 'POST',
-          body: JSON.stringify({
-            id_company: sess.idCompany,
-            id_staff: sess.idStaff,
-            index: 1,
-            item_per_page: 50
-          })
-        }).catch(() => null)
-      ]);
+      const mapped = await cachedCall(`tk:${sess.idStaff}`, 15_000, async () => {
+        const end = new Date();
+        const start = new Date(end.getTime() - 30 * 86400_000);
+        const [tkRes, msgData] = await Promise.all([
+          upstreamFetch(sess, sid, `${sess.backendUrl}/api/time_keeping/get_by_id_staff`, {
+            method: 'POST',
+            body: JSON.stringify({
+              id_staff: sess.id || sess.idStaff,
+              start_date: start.toISOString().slice(0, 10),
+              end_date: end.toISOString().slice(0, 10)
+            })
+          }),
+          fetchAppMessagesCached(sess, sid, 1, 50).catch(() => ({ ok: false, list: [] }))
+        ]);
 
-      const appMessages = msgRes?.ok ? parseAppMessages(await msgRes.json(), sess.idCompany) : [];
-      if (!tkRes.ok) return res.json({ success: false, data: [] });
+        const appMessages = msgData?.list || [];
+        if (!tkRes.ok) return [];
 
-      const tkJson = await tkRes.json();
-      const rawList = Array.isArray(tkJson?.data?.timekeepings) ? tkJson.data.timekeepings : [];
-      const mapped = rawList
-        .map((item) => {
-          const timeInStr = String(item.time_in || '').replace('T', ' ');
-          const dateStr = String(item.time_in || item.date || '').slice(0, 10);
-          const cam = String(item.box_engine_id || '');
-          const matched =
-            appMessages.find((m) => m.timeGet && m.timeGet === timeInStr) ||
-            appMessages.find((m) => m.timeGet.startsWith(dateStr) && (!cam || m.idCamera === cam));
-          const shiftObj = item.shift || {};
-          return {
-            id: String(item.id || `${item.date}-${shiftObj.name || ''}`),
-            userId: String(item.id_staff || sess.idStaff),
-            type_checkin: item.time_out ? 'checkout' : 'checkin',
-            shift: shiftObj.name
-              ? `${shiftObj.name} (${shiftObj.time_in?.slice(0, 5)} - ${shiftObj.time_out?.slice(0, 5)})`
-              : 'Ca học',
-            locationName:
-              [item.name_department, item.box_engine_id ? `Máy BiFace #${item.box_engine_id}` : '']
-                .filter(Boolean)
-                .join(' • ') || 'FPT Polytechnic',
-            latitude: 0,
-            longitude: 0,
-            distanceMeters: 0,
-            timeIn: String(item.time_in || ''),
-            timeOut: String(item.time_out || ''),
-            imageUrl: matched?.imageUrl || '',
-            timestamp: String(item.time_in || item.date || new Date().toISOString()),
-            status: 'success'
-          };
-        })
-        .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+        const tkJson = await tkRes.json();
+        const rawList = Array.isArray(tkJson?.data?.timekeepings) ? tkJson.data.timekeepings : [];
+        return rawList
+          .map((item) => {
+            const timeInStr = String(item.time_in || '').replace('T', ' ');
+            const dateStr = String(item.time_in || item.date || '').slice(0, 10);
+            const cam = String(item.box_engine_id || '');
+            const matched =
+              appMessages.find((m) => m.timeGet && m.timeGet === timeInStr) ||
+              appMessages.find((m) => m.timeGet.startsWith(dateStr) && (!cam || m.idCamera === cam));
+            const shiftObj = item.shift || {};
+            return {
+              id: String(item.id || `${item.date}-${shiftObj.name || ''}`),
+              userId: String(item.id_staff || sess.idStaff),
+              type_checkin: item.time_out ? 'checkout' : 'checkin',
+              shift: shiftObj.name
+                ? `${shiftObj.name} (${shiftObj.time_in?.slice(0, 5)} - ${shiftObj.time_out?.slice(0, 5)})`
+                : 'Ca học',
+              locationName:
+                [item.name_department, item.box_engine_id ? `Máy BiFace #${item.box_engine_id}` : '']
+                  .filter(Boolean)
+                  .join(' • ') || 'FPT Polytechnic',
+              latitude: 0,
+              longitude: 0,
+              distanceMeters: 0,
+              timeIn: String(item.time_in || ''),
+              timeOut: String(item.time_out || ''),
+              imageUrl: matched?.imageUrl || '',
+              timestamp: String(item.time_in || item.date || new Date().toISOString()),
+              status: 'success'
+            };
+          })
+          .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+      });
 
       return res.json({ success: true, data: mapped });
     } catch (err) {
@@ -611,21 +646,13 @@ app.all('/api/message/get_list_history', async (req, res) => {
     if (!sess) return res.status(401).json({ success: false, data: [] });
 
     try {
-      const msgRes = await upstreamFetch(sess, sid, `${sess.backendUrl}/api/staff/app/message`, {
-        method: 'POST',
-        body: JSON.stringify({
-          id_company: sess.idCompany,
-          id_staff: sess.idStaff,
-          index: Number(req.query.index || 1),
-          item_per_page: Number(req.query.limit || 30)
-        })
-      });
-      if (!msgRes.ok) return res.json({ success: false, data: [] });
-      const raw = await msgRes.json();
+      const index = Number(req.query.index || 1);
+      const limit = Number(req.query.limit || 30);
+      const msgData = await fetchAppMessagesCached(sess, sid, index, limit);
       return res.json({
-        success: true,
-        data: parseAppMessages(raw, sess.idCompany),
-        count: raw?.count ?? 0
+        success: msgData.ok,
+        data: msgData.list,
+        count: msgData.count
       });
     } catch (err) {
       return res.json({ success: false, data: [], message: err.message });
