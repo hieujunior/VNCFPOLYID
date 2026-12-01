@@ -41,7 +41,7 @@ FPOLYID/
 
 ---
 
-## Hướng dẫn sử dụng (Cho người dùng cuối)
+## Hướng dẫn sử dụng
 
 1. Mở **[https://beface.vnc.io.vn](https://beface.vnc.io.vn)** trên điện thoại hoặc máy tính.
 2. **Trên iPhone (iOS 16.4+)**:
