@@ -43,6 +43,52 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array {
   return outputArray;
 }
 
+function uint8ArrayEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export async function syncOrValidateSubscription(userId?: string): Promise<boolean> {
+  const sub = await getExistingSubscription();
+  if (!sub) return false;
+
+  try {
+    const keyRes = await fetch('/api/push/vapid-public-key');
+    if (!keyRes.ok) return true;
+    const { publicKey } = (await keyRes.json()) as { publicKey: string };
+    const serverKey = urlBase64ToUint8Array(publicKey);
+    const existingKey = sub.options?.applicationServerKey
+      ? new Uint8Array(sub.options.applicationServerKey)
+      : null;
+
+    if (existingKey && !uint8ArrayEqual(existingKey, serverKey)) {
+      // Stale subscription from an old VAPID key (e.g. Worker -> VPS migration)
+      await sub.unsubscribe();
+      return false;
+    }
+
+    if (userId) {
+      const env = detectPushEnvironment();
+      await fetch('/api/push/subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId,
+          platform: env.isIOS ? 'ios-pwa' : env.isAndroid ? 'android-chrome' : 'desktop',
+          standalone: env.isStandalone,
+          subscription: sub.toJSON()
+        })
+      });
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
 export async function registerServiceWorker(): Promise<ServiceWorkerRegistration | null> {
   if (!('serviceWorker' in navigator)) return null;
   return navigator.serviceWorker.register('/sw.js', { scope: '/' });
@@ -75,11 +121,19 @@ export async function subscribeToWebPush(userId: string): Promise<PushSubscripti
   if (!keyRes.ok) throw new Error('Không lấy được VAPID public key từ server.');
   const { publicKey } = (await keyRes.json()) as { publicKey: string };
 
+  const serverKeyBytes = urlBase64ToUint8Array(publicKey);
   let sub = await reg.pushManager.getSubscription();
+  if (sub?.options?.applicationServerKey) {
+    const existingBytes = new Uint8Array(sub.options.applicationServerKey);
+    if (!uint8ArrayEqual(existingBytes, serverKeyBytes)) {
+      await sub.unsubscribe();
+      sub = null;
+    }
+  }
   if (!sub) {
     sub = await reg.pushManager.subscribe({
       userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(publicKey) as unknown as BufferSource
+      applicationServerKey: serverKeyBytes as unknown as BufferSource
     });
   }
 

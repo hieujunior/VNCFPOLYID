@@ -34,9 +34,9 @@ import {
 import {
   PushEnvironment,
   detectPushEnvironment,
-  getExistingSubscription,
   registerServiceWorker,
   subscribeToWebPush,
+  syncOrValidateSubscription,
   unsubscribeFromWebPush
 } from './lib/push';
 import { IosInstallGuide } from './components/IosInstallGuide';
@@ -92,8 +92,8 @@ export function App() {
   useEffect(() => {
     registerServiceWorker().catch(() => {});
     setPushEnv(detectPushEnvironment());
-    getExistingSubscription()
-      .then((sub) => setIsSubscribed(Boolean(sub)))
+    syncOrValidateSubscription(user?.id)
+      .then((valid) => setIsSubscribed(valid))
       .catch(() => {});
 
     const onSwMessage = (event: MessageEvent) => {
