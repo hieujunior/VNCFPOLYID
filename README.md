@@ -95,13 +95,16 @@ npm install && npm run build
 # 3. Cấu hình & cài đặt Backend
 cd ../server
 cp .env.example .env
-# Chỉnh server/.env (PORT=4100, UPSTREAM_MODE=proxy, EMAIL_AES_KEY, EMAIL_AES_IV, POLL_INTERVAL_MS=4000, POLL_CONCURRENCY=10)
+# Chỉnh server/.env:
+#   PORT=4000 (hoặc đổi sang cổng trống khác, ví dụ 4100)
+#   UPSTREAM_MODE=proxy (hoặc mock để chạy độc lập)
+#   EMAIL_AES_KEY, EMAIL_AES_IV, POLL_INTERVAL_MS=4000, POLL_CONCURRENCY=10
 npm install
 ```
 
-Chạy nền bằng **systemd** (tự khởi động cùng VPS):
+Chạy nền bằng **systemd** (thay `<user>` bằng tên user Linux của bạn, ví dụ `ubuntu` hoặc `hieu`):
 ```bash
-sudo tee /etc/systemd/system/vncfpolyid.service > /dev/null << "EOF"
+sudo tee /etc/systemd/system/vncfpolyid.service > /dev/null << EOF
 [Unit]
 Description=VNCFPOLYID PWA & Web Push Server
 After=network-online.target
@@ -109,9 +112,9 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=$USER
-WorkingDirectory=/home/$USER/VNCFPOLYID/server
-ExecStart=/usr/bin/node /home/$USER/VNCFPOLYID/server/src/index.js
+User=$(whoami)
+WorkingDirectory=$(pwd)
+ExecStart=$(which node) $(pwd)/src/index.js
 Restart=always
 RestartSec=3
 Environment=NODE_ENV=production
@@ -126,8 +129,11 @@ sudo systemctl enable --now vncfpolyid
 
 Trỏ **Cloudflare Tunnel (`cloudflared`)**:
 1. Trong **Cloudflare Zero Trust → Networks → Tunnels → Public Hostname**:
-   - **Subdomain**: `beface`, **Domain**: `vnc.io.vn` → **HTTP** `http://localhost:4100`.
-2. Trong **Cloudflare Dashboard → `vnc.io.vn` → SSL/TLS → Edge Certificates**:
+   - **Subdomain**: `<subdomain>`
+   - **Domain**: `<domain-của-bạn>`
+   - **Service**: `HTTP` → `http://localhost:<PORT>` *(trùng với `PORT` trong `server/.env`)*
+   - *Ví dụ:* Subdomain `beface`, Domain `vnc.io.vn` → `http://localhost:4100`.
+2. Trong **Cloudflare Dashboard → `<domain-của-bạn>` (ví dụ `vnc.io.vn`) → SSL/TLS → Edge Certificates**:
    - Bật **Always Use HTTPS: On** và **Minimum TLS Version: TLS 1.3**.
 
 ### 3. Deploy lên Cloudflare Workers (Serverless miễn phí)
