@@ -1263,7 +1263,7 @@ export function App() {
                               {m.imageUrl &&
                                 (failedImgs[m.imageUrl] ? (
                                   <div className="thumb-fallback" aria-hidden="true">
-                                    <Bell size={20} />
+                                    <User size={20} />
                                   </div>
                                 ) : (
                                   <img
