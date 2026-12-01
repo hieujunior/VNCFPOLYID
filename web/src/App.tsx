@@ -92,7 +92,7 @@ export function App() {
   useEffect(() => {
     registerServiceWorker().catch(() => {});
     setPushEnv(detectPushEnvironment());
-    syncOrValidateSubscription(user?.id)
+    syncOrValidateSubscription()
       .then((valid) => setIsSubscribed(valid))
       .catch(() => {});
 
@@ -106,17 +106,27 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (!user?.id) return;
+    syncOrValidateSubscription(user.id)
+      .then((valid) => setIsSubscribed(valid))
+      .catch(() => {});
+  }, [user?.id]);
+
+  useEffect(() => {
     if (!token) return;
     Promise.all([
       getStaffProfile(token),
-      getCheckinConfigs(token),
-      getCheckinLocations(token),
       getAttendanceHistory(token),
-      getMessages(token),
-      getDepartmentMembers(token),
-      getDaysOffStats(token)
+      getMessages(token)
     ])
-      .then(([prof, cfg, locs, hist, msgs, dpt, doff]) => {
+      .then(([prof, hist, msgs]) => {
+        if (prof?.unauthorized) {
+          localStorage.removeItem('fpoly_token');
+          localStorage.removeItem('fpoly_backend_url');
+          setToken(null);
+          setUser(null);
+          return;
+        }
         if (prof?.data) {
           const d = prof.data;
           setUser({
@@ -127,25 +137,15 @@ export function App() {
             role: typeof d.level === 'object' ? d.level?.name : d.role || 'Sinh viên',
             department:
               typeof d.department === 'object' ? d.department?.name : d.department || 'FPT Polytechnic',
-            campus: d.campus || localStorage.getItem('fpoly_backend_url')?.replace(/^https?:\/\//, '') || 'cloud.poly.edu.vn',
+            campus: d.campus || localStorage.getItem('fpoly_backend_url')?.replace(/^https?:\/\//, '') || 'beface.vnc.io.vn',
             avatar: d.avatar || '',
             birthday: d.birthday || '',
             faceImages: Array.isArray(d.faceImages) ? d.faceImages : [],
             bifaceRegistered: Boolean(d.bifaceRegistered ?? true)
           });
         }
-        if (cfg?.data && Array.isArray(cfg.data.shifts)) {
-          setConfigs(cfg.data);
-          if (cfg.data.shifts.length) setSelectedShift(cfg.data.shifts[0].name);
-        }
-        if (Array.isArray(locs?.data)) {
-          setLocations(locs.data);
-          if (locs.data.length) setSelectedLocation(locs.data[0].name);
-        }
         if (Array.isArray(hist?.data)) setHistory(hist.data);
         if (Array.isArray(msgs?.data)) setMessages(msgs.data);
-        if (dpt?.data && Array.isArray(dpt.data.members)) setDept(dpt.data);
-        if (doff?.data && typeof doff.data.remaining === 'number') setDaysOff(doff.data);
       })
       .catch(() => {});
   }, [token]);

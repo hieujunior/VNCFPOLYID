@@ -85,6 +85,9 @@ export async function loginEmail(email: string, password: string) {
 
 export async function getStaffProfile(token: string) {
   const res = await fetch('/api/staff/get_by_token', { headers: authHeaders(token) });
+  if (res.status === 401) {
+    return { unauthorized: true };
+  }
   return res.json();
 }
 
