@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](LICENSE)
 [![Live Demo](https://img.shields.io/badge/Live-beface.vnc.io.vn-blue)](https://beface.vnc.io.vn)
 
-> **Dùng thử ngay không cần tự host:** **[https://beface.vnc.io.vn](https://beface.vnc.io.vn)**
+> **Dùng thử ngay:** **[https://beface.vnc.io.vn](https://beface.vnc.io.vn)**
 
 **VNCFPOLYID** là phiên bản Web App (Progressive Web App) hỗ trợ **Web Push (Service Worker + Push API + VAPID)** trên cả **Android Chrome** và **iPhone Safari (iOS 16.4+ PWA)**, chạy hoàn toàn trên trình duyệt hoặc deploy serverless lên **Cloudflare Workers + KV**.
 
