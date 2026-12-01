@@ -18,8 +18,11 @@
   - **iPhone (iOS 16.4+)**: Tự động nhận diện chế độ Safari thường và hiển thị hướng dẫn từng bước **Chia sẻ (Share) → Thêm vào Màn hình chính (Add to Home Screen)** trước khi đăng ký Push API.
   - **Dual-Path Notification Engine (khi tự host VPS Linux)**:
     - *Path 1 (Instant < 1s)*: Webhook `POST /api/push/instant` nhận từ Android Instant Bridge (MacroDroid/Tasker).
-    - *Path 2 (Fallback 4s)*: Poller tự động 4 giây/lần trong khung giờ học (`06:30–22:00` VN), tự làm mới token và chống trùng lặp.
+    - *Path 2 (Fallback 4s)*: Poller tự động 4 giây/lần trong khung giờ học (`06:30–22:00` VN, xử lý batch `POLL_CONCURRENCY=10`), tự làm mới token và chống trùng lặp.
   - **Cron Trigger 1 phút/lần (`* * * * *`)** trên Cloudflare Workers (nếu deploy serverless).
+- **Tối ưu tốc độ (0 ms SWR + Cache)**:
+  - Stale-While-Revalidate trên `localStorage` giúp mở PWA hiển thị dữ liệu tức thì (0 ms) và cập nhật nền.
+  - Cache tĩnh `/assets/*` 30 ngày (`immutable`), cache API TTL trên RAM kèm gộp request trùng (`inFlight`), và hàng đợi 4 luồng + cache buffer ảnh 24h cho `/api/media/*`.
 - **Lịch sử điểm danh & Thông báo kèm ảnh**:
   - Sắp xếp mới nhất lên đầu, tải ảnh lười (`loading="lazy"`), có fallback khi ảnh cũ không còn tồn tại.
   - Proxy ảnh qua `/api/media/*` và giữ toàn bộ upstream token ở phía server/Worker, không lộ API gốc ra trình duyệt.
