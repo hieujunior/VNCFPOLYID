@@ -1183,7 +1183,14 @@ export function App() {
                 localStorage.getItem('fpoly_auth_method') === 'email'
             );
             return (
-            <div className={hasSecondProfileCard ? 'grid-desktop-2' : undefined}>
+            <div
+              className={hasSecondProfileCard ? 'grid-desktop-2' : undefined}
+              style={
+                hasSecondProfileCard
+                  ? undefined
+                  : { display: 'flex', flexDirection: 'column', gap: 14 }
+              }
+            >
               <div className="card">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 12 }}>
                   {user?.avatar && (
@@ -1294,7 +1301,10 @@ export function App() {
                 </div>
               )}
 
-              <div className="mobile-only" style={hasSecondProfileCard ? { gridColumn: '1 / -1' } : undefined}>
+              <div
+                className="mobile-only"
+                style={hasSecondProfileCard ? { gridColumn: '1 / -1', marginTop: 4 } : { marginTop: 4 }}
+              >
                 <button className="btn btn-outline btn-full" onClick={handleLogout}>
                   <LogOut size={16} /> Đăng xuất
                 </button>
