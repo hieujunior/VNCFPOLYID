@@ -16,9 +16,7 @@
   - Nhận thông báo đẩy ngay cả khi **đóng trình duyệt / không mở trang**.
   - **Android Chrome**: Bật thông báo trực tiếp 1 chạm.
   - **iPhone (iOS 16.4+)**: Tự động nhận diện chế độ Safari thường và hiển thị hướng dẫn từng bước **Chia sẻ (Share) → Thêm vào Màn hình chính (Add to Home Screen)** trước khi đăng ký Push API.
-  - **Dual-Path Notification Engine (khi tự host VPS Linux)**:
-    - *Path 1 (Instant < 1s)*: Webhook `POST /api/push/instant` nhận từ Android Instant Bridge (MacroDroid/Tasker).
-    - *Path 2 (Fallback 4s)*: Poller tự động 4 giây/lần trong khung giờ học (`06:30–22:00` VN, xử lý batch `POLL_CONCURRENCY=10`), tự làm mới token và chống trùng lặp.
+  - **Poller tự động trên VPS Linux (`4 giây/lần`)**: Chạy nền trong khung giờ học (`06:30–22:00` VN, xử lý batch `POLL_CONCURRENCY=10`), tự làm mới token và bắn Web Push về mọi thiết bị khi phát hiện lượt điểm danh mới (kèm endpoint webhook `POST /api/push/instant` nếu muốn đẩy tức thì từ hệ thống ngoài).
   - **Cron Trigger 1 phút/lần (`* * * * *`)** trên Cloudflare Workers (nếu deploy serverless).
 - **Tối ưu tốc độ (0 ms SWR + Cache)**:
   - Stale-While-Revalidate trên `localStorage` giúp mở PWA hiển thị dữ liệu tức thì (0 ms) và cập nhật nền.
@@ -79,9 +77,58 @@ cd ..\server
 npm start
 ```
 
-### 2. Deploy VPS Linux + Cloudflare Tunnel (Khuyên dùng cho Push 4s + Instant Webhook)
+### 2. Deploy VPS Linux + Cloudflare Tunnel (Khuyên dùng — Push tự động 4 giây/lần)
 
-Xem hướng dẫn chi tiết từng bước tại **[docs/vps-deploy.md](docs/vps-deploy.md)** (bao gồm PM2, cấu hình `cloudflared` và MacroDroid Android Instant Bridge).
+```bash
+# 1. Cài Node.js 22+ & clone repo
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt-get install -y nodejs git
+git clone https://github.com/hieujunior/VNCFPOLYID.git
+cd VNCFPOLYID
+
+# 2. Build Frontend
+cd web
+cp .env.example .env
+# Điền VITE_GOOGLE_CLIENT_ID=... vào web/.env
+npm install && npm run build
+
+# 3. Cấu hình & cài đặt Backend
+cd ../server
+cp .env.example .env
+# Chỉnh server/.env (PORT=4100, UPSTREAM_MODE=proxy, EMAIL_AES_KEY, EMAIL_AES_IV, POLL_INTERVAL_MS=4000, POLL_CONCURRENCY=10)
+npm install
+```
+
+Chạy nền bằng **systemd** (tự khởi động cùng VPS):
+```bash
+sudo tee /etc/systemd/system/vncfpolyid.service > /dev/null << "EOF"
+[Unit]
+Description=VNCFPOLYID PWA & Web Push Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$USER
+WorkingDirectory=/home/$USER/VNCFPOLYID/server
+ExecStart=/usr/bin/node /home/$USER/VNCFPOLYID/server/src/index.js
+Restart=always
+RestartSec=3
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now vncfpolyid
+```
+
+Trỏ **Cloudflare Tunnel (`cloudflared`)**:
+1. Trong **Cloudflare Zero Trust → Networks → Tunnels → Public Hostname**:
+   - **Subdomain**: `beface`, **Domain**: `vnc.io.vn` → **HTTP** `http://localhost:4100`.
+2. Trong **Cloudflare Dashboard → `vnc.io.vn` → SSL/TLS → Edge Certificates**:
+   - Bật **Always Use HTTPS: On** và **Minimum TLS Version: TLS 1.3**.
 
 ### 3. Deploy lên Cloudflare Workers (Serverless miễn phí)
 
