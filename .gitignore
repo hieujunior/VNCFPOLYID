@@ -1,0 +1,28 @@
+# Dependencies & builds
+node_modules/
+dist/
+web/dist/
+.wrangler/
+
+# Secrets & environment files
+.env
+.env.local
+.env.*.local
+server/.env
+web/.env
+worker/.dev.vars
+*.pem
+*.key
+
+# Local runtime data (VAPID private keys, push subscriptions, mock DB)
+server/data/
+
+# Binary packages & local internal notes
+*.apk
+*.xapk
+GEMINI.MD
+docs/apk-analysis.md
+
+# OS / IDE
+.DS_Store
+Thumbs.db

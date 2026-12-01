@@ -1,0 +1,4 @@
+EMAIL_AES_KEY=
+EMAIL_AES_IV=
+UPSTREAM_CLOUD_URL=https://cloud.poly.edu.vn
+UPSTREAM_APP_URL=https://biface.poly.edu.vn

@@ -1,0 +1,26 @@
+name = "fpolyid-beface"
+main = "src/index.ts"
+compatibility_date = "2025-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "../web/dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[[routes]]
+pattern = "beface.vnc.io.vn"
+custom_domain = true
+
+# Create KV with: npx wrangler kv namespace create FPOLY_KV
+# Then replace the id below before running `npm run deploy`:
+[[kv_namespaces]]
+binding = "FPOLY_KV"
+id = "3d8e7fb356aa4f3895d3fe6558e1b4d8"
+
+[vars]
+VAPID_SUBJECT = "mailto:admin@vnc.io.vn"
+
+[triggers]
+crons = ["* * * * *"]
