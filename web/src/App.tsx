@@ -199,8 +199,28 @@ export function App() {
   useEffect(() => {
     if (token) return;
     const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined;
-    const g = (window as unknown as { google?: { accounts?: { id?: { initialize: (cfg: unknown) => void; renderButton: (el: HTMLElement, opts: unknown) => void } } } }).google;
-    if (clientId && g?.accounts?.id && googleBtnRef.current) {
+    if (!clientId) return;
+
+    let cancelled = false;
+    let attempts = 0;
+
+    const tryRenderGoogleButton = () => {
+      if (cancelled) return true;
+      const g = (
+        window as unknown as {
+          google?: {
+            accounts?: {
+              id?: {
+                initialize: (cfg: unknown) => void;
+                renderButton: (el: HTMLElement, opts: unknown) => void;
+              };
+            };
+          };
+        }
+      ).google;
+
+      if (!g?.accounts?.id || !googleBtnRef.current) return false;
+
       g.accounts.id.initialize({
         client_id: clientId,
         callback: async (resp: { credential?: string }) => {
@@ -226,7 +246,9 @@ export function App() {
           }
         }
       });
+
       const containerWidth = googleBtnRef.current.parentElement?.clientWidth || 340;
+      googleBtnRef.current.innerHTML = '';
       g.accounts.id.renderButton(googleBtnRef.current, {
         theme: 'outline',
         size: 'large',
@@ -234,7 +256,22 @@ export function App() {
         text: 'signin_with',
         locale: 'vi'
       });
-    }
+      return true;
+    };
+
+    if (tryRenderGoogleButton()) return;
+
+    const timer = window.setInterval(() => {
+      attempts++;
+      if (tryRenderGoogleButton() || attempts > 100) {
+        window.clearInterval(timer);
+      }
+    }, 100);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [token]);
 
   async function handleGoogleDemoLogin() {
