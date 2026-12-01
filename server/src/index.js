@@ -757,8 +757,34 @@ app.get('/api/daysoff_form/statistic_all', async (req, res) => {
 // Serve built frontend in production
 const webDistDir = path.resolve(process.cwd(), '../web/dist');
 if (fs.existsSync(webDistDir)) {
-  app.use(express.static(webDistDir));
+  app.use(
+    '/assets',
+    express.static(path.join(webDistDir, 'assets'), {
+      maxAge: '30d',
+      immutable: true
+    })
+  );
+  app.use(
+    '/icons',
+    express.static(path.join(webDistDir, 'icons'), {
+      maxAge: '7d'
+    })
+  );
+  app.use(
+    express.static(webDistDir, {
+      setHeaders: (res, filePath) => {
+        if (
+          filePath.endsWith('index.html') ||
+          filePath.endsWith('sw.js') ||
+          filePath.endsWith('manifest.webmanifest')
+        ) {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+      }
+    })
+  );
   app.get('*', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(path.join(webDistDir, 'index.html'));
   });
 }

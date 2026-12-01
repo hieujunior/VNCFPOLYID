@@ -43,9 +43,36 @@ import { IosInstallGuide } from './components/IosInstallGuide';
 
 type Tab = 'home' | 'checkin' | 'history' | 'notifications' | 'profile';
 
+function readCache<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeCache(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clearAuthAndCache() {
+  localStorage.removeItem('fpoly_token');
+  localStorage.removeItem('fpoly_backend_url');
+  localStorage.removeItem('fpoly_cache_user');
+  localStorage.removeItem('fpoly_cache_history');
+  localStorage.removeItem('fpoly_cache_messages');
+}
+
 export function App() {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem('fpoly_token'));
-  const [user, setUser] = useState<UserProfile | null>(null);
+  const [user, setUser] = useState<UserProfile | null>(() =>
+    readCache<UserProfile | null>('fpoly_cache_user', null)
+  );
   const [tab, setTab] = useState<Tab>('home');
 
   // Login state
@@ -60,8 +87,12 @@ export function App() {
   // App data
   const [configs, setConfigs] = useState<CheckinConfig | null>(null);
   const [locations, setLocations] = useState<CampusLocation[]>([]);
-  const [history, setHistory] = useState<CheckinRecord[]>([]);
-  const [messages, setMessages] = useState<MessageItem[]>([]);
+  const [history, setHistory] = useState<CheckinRecord[]>(() =>
+    readCache<CheckinRecord[]>('fpoly_cache_history', [])
+  );
+  const [messages, setMessages] = useState<MessageItem[]>(() =>
+    readCache<MessageItem[]>('fpoly_cache_messages', [])
+  );
   const [dept, setDept] = useState<{
     department: string;
     supervisor: string;
@@ -121,15 +152,16 @@ export function App() {
     ])
       .then(([prof, hist, msgs]) => {
         if (prof?.unauthorized) {
-          localStorage.removeItem('fpoly_token');
-          localStorage.removeItem('fpoly_backend_url');
+          clearAuthAndCache();
           setToken(null);
           setUser(null);
+          setHistory([]);
+          setMessages([]);
           return;
         }
         if (prof?.data) {
           const d = prof.data;
-          setUser({
+          const nextUser: UserProfile = {
             id: d.id_staff || d.id || 'user',
             email: d.email || '',
             name: d.name || d.abbreviated_name || 'Sinh viên',
@@ -142,10 +174,18 @@ export function App() {
             birthday: d.birthday || '',
             faceImages: Array.isArray(d.faceImages) ? d.faceImages : [],
             bifaceRegistered: Boolean(d.bifaceRegistered ?? true)
-          });
+          };
+          setUser(nextUser);
+          writeCache('fpoly_cache_user', nextUser);
         }
-        if (Array.isArray(hist?.data)) setHistory(hist.data);
-        if (Array.isArray(msgs?.data)) setMessages(msgs.data);
+        if (Array.isArray(hist?.data)) {
+          setHistory(hist.data);
+          writeCache('fpoly_cache_history', hist.data);
+        }
+        if (Array.isArray(msgs?.data)) {
+          setMessages(msgs.data);
+          writeCache('fpoly_cache_messages', msgs.data);
+        }
       })
       .catch(() => {});
   }, [token]);
@@ -244,9 +284,11 @@ export function App() {
   }
 
   function handleLogout() {
-    localStorage.removeItem('fpoly_token');
+    clearAuthAndCache();
     setToken(null);
     setUser(null);
+    setHistory([]);
+    setMessages([]);
     stopCamera();
   }
 
