@@ -37,6 +37,27 @@ const vapid = initVapid();
 
 const memCache = new Map();
 const inFlight = new Map();
+const mediaCache = new Map();
+
+// Simple semaphore to avoid slamming biface.poly.edu.vn with 30 concurrent image requests
+let activeMediaFetches = 0;
+const mediaQueue = [];
+function withMediaSlot(fn) {
+  return new Promise((resolve, reject) => {
+    const run = () => {
+      activeMediaFetches++;
+      fn()
+        .then(resolve, reject)
+        .finally(() => {
+          activeMediaFetches--;
+          const next = mediaQueue.shift();
+          if (next) next();
+        });
+    };
+    if (activeMediaFetches < 4) run();
+    else mediaQueue.push(run);
+  });
+}
 
 async function cachedCall(key, ttlMs, fn) {
   const hit = memCache.get(key);
@@ -383,16 +404,35 @@ app.get('/api/media/:kind/:file', async (req, res) => {
   const sid = getSessionId(req);
   const sess = sid ? getSessionById(sid) : null;
   const companyId = req.query.c || String(sess?.idCompany || 128);
-  try {
-    const upstream = await fetch(
-      `${BIFACE_APP_URL}/view/image/${kind}/${encodeURIComponent(String(companyId))}/${encodeURIComponent(file)}`,
-      { signal: AbortSignal.timeout(8000) }
-    );
-    if (!upstream.ok) return res.status(404).end();
-    const buf = Buffer.from(await upstream.arrayBuffer());
-    res.setHeader('Content-Type', upstream.headers.get('content-type') || 'image/png');
+  const cacheKey = `${kind}:${companyId}:${file}`;
+  const cached = mediaCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.setHeader('Content-Type', cached.contentType);
     res.setHeader('Cache-Control', 'public, max-age=86400');
-    return res.send(buf);
+    return res.send(cached.buf);
+  }
+
+  try {
+    const result = await withMediaSlot(async () => {
+      const upstream = await fetch(
+        `${BIFACE_APP_URL}/view/image/${kind}/${encodeURIComponent(String(companyId))}/${encodeURIComponent(file)}`,
+        { signal: AbortSignal.timeout(15000) }
+      );
+      if (!upstream.ok) return { status: upstream.status };
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      const contentType = upstream.headers.get('content-type') || 'image/png';
+      if (mediaCache.size > 300) {
+        const firstKey = mediaCache.keys().next().value;
+        if (firstKey) mediaCache.delete(firstKey);
+      }
+      mediaCache.set(cacheKey, { buf, contentType, expiresAt: Date.now() + 86_400_000 });
+      return { status: 200, buf, contentType };
+    });
+
+    if (result.status !== 200) return res.status(result.status === 404 ? 404 : 502).end();
+    res.setHeader('Content-Type', result.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(result.buf);
   } catch {
     return res.status(502).end();
   }
@@ -417,10 +457,10 @@ app.get('/api/staff/get_by_token', async (req, res) => {
               let faceImages = [];
               const [imgRes, allRes] = await Promise.all([
                 fetch(`${BIFACE_APP_URL}/api/staff/getImageFace/${objectId}`, {
-                  signal: AbortSignal.timeout(2500)
+                  signal: AbortSignal.timeout(8000)
                 }).catch(() => null),
                 fetch(`${BIFACE_APP_URL}/api/staff/getAllFace/${objectId}`, {
-                  signal: AbortSignal.timeout(2500)
+                  signal: AbortSignal.timeout(8000)
                 }).catch(() => null)
               ]);
               if (imgRes?.ok) {
