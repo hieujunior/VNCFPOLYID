@@ -347,7 +347,7 @@ app.post('/api/auth/google', async (req, res) => {
           code: session.idStaff,
           role: session.role,
           department: session.department,
-          campus: req.hostname || 'beface.vnc.io.vn',
+          campus: req.hostname || 'biface.vnc.io.vn',
           avatar: picture,
           bifaceRegistered: true
         }
@@ -499,7 +499,7 @@ app.get('/api/staff/get_by_token', async (req, res) => {
             typeof d.department === 'object' && d.department
               ? String(d.department.name || sess.department)
               : sess.department,
-          campus: req.hostname || 'beface.vnc.io.vn',
+          campus: req.hostname || 'biface.vnc.io.vn',
           birthday: String(d.birthday || sess.birthday || ''),
           avatar: faces?.avatar || faces?.faceImages?.[0]?.url || '',
           faceImages: faces?.faceImages || [],

@@ -1,4 +1,4 @@
-name = "fpolyid-beface"
+name = "fpolyid-biface"
 main = "src/index.ts"
 compatibility_date = "2025-11-01"
 compatibility_flags = ["nodejs_compat"]
@@ -10,7 +10,7 @@ not_found_handling = "single-page-application"
 run_worker_first = ["/api/*"]
 
 [[routes]]
-pattern = "beface.vnc.io.vn"
+pattern = "biface.vnc.io.vn"
 custom_domain = true
 
 # Create KV with: npx wrangler kv namespace create FPOLY_KV

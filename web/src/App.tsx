@@ -307,7 +307,7 @@ export function App() {
             campus:
               d.campus ||
               localStorage.getItem('fpoly_backend_url')?.replace(/^https?:\/\//, '') ||
-              'beface.vnc.io.vn',
+              'biface.vnc.io.vn',
             avatar: d.avatar || '',
             birthday: d.birthday || '',
             faceImages: Array.isArray(d.faceImages) ? d.faceImages : [],

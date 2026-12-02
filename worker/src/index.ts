@@ -604,7 +604,7 @@ export default {
             code: session.idStaff,
             role: session.role,
             department: session.department,
-            campus: 'beface.vnc.io.vn',
+            campus: 'biface.vnc.io.vn',
             avatar: picture,
             bifaceRegistered: true
           }
@@ -708,7 +708,7 @@ export default {
             typeof d.department === 'object' && d.department
               ? String((d.department as { name?: string }).name || sess.department)
               : sess.department,
-          campus: 'beface.vnc.io.vn',
+          campus: 'biface.vnc.io.vn',
           birthday: String(d.birthday || ''),
           avatar: avatar || faceImages[0]?.url || '',
           faceImages,

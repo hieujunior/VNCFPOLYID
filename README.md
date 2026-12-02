@@ -1,9 +1,9 @@
 # VNCFPOLYID — Web App (PWA) & Web Push Notifications
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](LICENSE)
-[![Live Demo](https://img.shields.io/badge/Live-beface.vnc.io.vn-blue)](https://beface.vnc.io.vn)
+[![Live Demo](https://img.shields.io/badge/Live-biface.vnc.io.vn-blue)](https://biface.vnc.io.vn)
 
-> **Dùng thử ngay:** **[https://beface.vnc.io.vn](https://beface.vnc.io.vn)**
+> **Dùng thử ngay:** **[https://biface.vnc.io.vn](https://biface.vnc.io.vn)**
 
 **VNCFPOLYID** là phiên bản Web App (Progressive Web App) hỗ trợ **Web Push (Service Worker + Push API + VAPID)** trên cả **Android Chrome** và **iPhone Safari (iOS 16.4+ PWA)**, chạy hoàn toàn trên trình duyệt hoặc deploy serverless lên **Cloudflare Workers + KV**.
 
@@ -43,7 +43,7 @@ FPOLYID/
 
 ## Hướng dẫn sử dụng
 
-1. Mở **[https://beface.vnc.io.vn](https://beface.vnc.io.vn)** trên điện thoại hoặc máy tính.
+1. Mở **[https://biface.vnc.io.vn](https://biface.vnc.io.vn)** trên điện thoại hoặc máy tính.
 2. **Trên iPhone (iOS 16.4+)**:
    - Mở bằng **Safari** → nhấn biểu tượng **Chia sẻ (Share)** → chọn **Thêm vào Màn hình chính (Add to Home Screen)** (tên mặc định `VNCFPOLYID`).
    - Mở icon **VNCFPOLYID** từ Màn hình chính → đăng nhập Google → nhấn **Bật thông báo Web Push**.
@@ -132,7 +132,7 @@ Trỏ **Cloudflare Tunnel (`cloudflared`)**:
    - **Subdomain**: `<subdomain>`
    - **Domain**: `<domain-của-bạn>`
    - **Service**: `HTTP` → `http://localhost:<PORT>` *(trùng với `PORT` trong `server/.env`)*
-   - *Ví dụ:* Subdomain `beface`, Domain `vnc.io.vn` → `http://localhost:4100`.
+   - *Ví dụ:* Subdomain `biface`, Domain `vnc.io.vn` → `http://localhost:4100`.
 2. Trong **Cloudflare Dashboard → `<domain-của-bạn>` (ví dụ `vnc.io.vn`) → SSL/TLS → Edge Certificates**:
    - Bật **Always Use HTTPS: On** và **Minimum TLS Version: TLS 1.3**.
 
@@ -159,7 +159,7 @@ npx wrangler deploy
 ```
 
 > **Lưu ý Google OAuth & TLS 1.3:**
-> - Thêm URL domain của bạn (ví dụ `https://beface.vnc.io.vn`) vào **Authorized JavaScript origins** trên Google Cloud Console.
+> - Thêm URL domain của bạn (ví dụ `https://biface.vnc.io.vn`) vào **Authorized JavaScript origins** trên Google Cloud Console.
 > - Trong Cloudflare Dashboard → **SSL/TLS → Edge Certificates**, bật **Always Use HTTPS** và **Minimum TLS Version: TLS 1.3**.
 
 ---
